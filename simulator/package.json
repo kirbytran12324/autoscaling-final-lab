@@ -12,10 +12,13 @@
     "start": "node src/server.js",
     "runner": "node src/runner-cli.js",
     "report": "node src/report-cli.js",
-    "test": "node --test"
+    "test": "node --test test/*.test.js"
   },
   "license": "UNLICENSED",
   "dependencies": {
+    "@aws-sdk/client-dynamodb": "3.1163.0",
+    "@aws-sdk/client-s3": "3.1163.0",
+    "@aws-sdk/lib-dynamodb": "3.1163.0",
     "pokemon-showdown": "0.11.11"
   }
 }

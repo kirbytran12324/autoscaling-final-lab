@@ -1,0 +1,28 @@
+clusterName: metronome-lab
+region: ap-southeast-1
+watchNamespace: autoscaling-lab
+
+image:
+  tag: v3.6.2
+
+serviceAccount:
+  create: true
+  name: aws-load-balancer-controller
+
+# The lab's Terraform owns both sides of the ALB-to-pod security group path.
+enableBackendSecurityGroup: false
+enableManageBackendSecurityGroupRules: false
+enableServiceMutatorWebhook: false
+enableShield: false
+enableWaf: false
+enableWafv2: false
+
+controllerConfig:
+  featureGates:
+    ALBGatewayAPI: false
+    NLBGatewayAPI: false
+    EnableServiceController: false
+
+defaultTags:
+  Lab: metronome-lab
+  ManagedBy: aws-load-balancer-controller

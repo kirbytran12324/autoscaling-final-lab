@@ -50,11 +50,49 @@ async function publishRun({stateRoot, archiveRoot, runId}) {
   } finally { await rm(temporary, {recursive: true, force: true}); }
 }
 
-if (require.main === module) {
-  publishRun({stateRoot: process.env.TOURNAMENT_STATE_ROOT,
-    archiveRoot: process.env.TOURNAMENT_ARCHIVE_ROOT, runId: process.env.TOURNAMENT_RUN_ID})
-    .then(result => console.log(JSON.stringify(result)))
-    .catch(error => { console.error(`Archive publication failed: ${error.message}`); process.exitCode = 1; });
+async function runCli({env = process.env, args = process.argv.slice(2),
+  stdout = console.log, stderr = console.error, journalFactory, objectFactory} = {}) {
+  let runtime;
+  let objects;
+  try {
+    const backend = env.TOURNAMENT_STORAGE_BACKEND || 'filesystem';
+    let result;
+    if (backend === 'filesystem') {
+      result = await publishRun({stateRoot: env.TOURNAMENT_STATE_ROOT,
+        archiveRoot: env.TOURNAMENT_ARCHIVE_ROOT, runId: env.TOURNAMENT_RUN_ID});
+    } else if (backend === 'dynamodb') {
+      const {parseIdentityConfiguration} = require('./runner-cli');
+      const {parseBackendConfiguration, createJournalFromEnvironment} = require('./dynamodb/runtime');
+      const {createObjectStoreFromEnvironment} = require('./dynamodb/object-store');
+      const {publishRun: publishDynamoRun} = require('./dynamodb/publisher');
+      if (!Array.isArray(args) || (args.length && !(args.length === 1 && args[0] === '--check-config'))) {
+        throw new TypeError('The only supported argument is --check-config');
+      }
+      parseBackendConfiguration(env);
+      const identity = parseIdentityConfiguration(env);
+      if (args[0] === '--check-config') {
+        if (!env.TOURNAMENT_REPORT_BUCKET && !env.DYNAMODB_LOCAL_OBJECT_ROOT) {
+          throw new TypeError('Report object storage must be configured');
+        }
+        stdout(`Publication configuration valid: runId=${identity.runId}`);
+        return 0;
+      }
+      runtime = (journalFactory || createJournalFromEnvironment)(env);
+      objects = (objectFactory || createObjectStoreFromEnvironment)(env);
+      result = await publishDynamoRun({journal: runtime.journal, identity, objectStore: objects.objectStore});
+    } else {
+      throw new TypeError('Invalid TOURNAMENT_STORAGE_BACKEND');
+    }
+    stdout(JSON.stringify(result));
+    return 0;
+  } catch (error) {
+    stderr(`Archive publication failed: ${error.message}`);
+    return 1;
+  } finally {
+    objects?.close();
+    runtime?.close();
+  }
 }
 
-module.exports = {publishRun};
+if (require.main === module) runCli().then(code => { process.exitCode = code; });
+module.exports = {publishRun, runCli};

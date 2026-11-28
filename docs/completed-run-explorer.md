@@ -48,6 +48,25 @@ The API keeps at most one validated run in an in-memory cache and invalidates it
 
 ## API
 
+The optional AWS-first backend now preserves this API through
+`TOURNAMENT_STORAGE_BACKEND=dynamodb`, with `DYNAMODB_TABLE_NAME`, `AWS_REGION`
+and `TOURNAMENT_REPORT_BUCKET`. Filesystem mode remains the default. In database
+mode, `/api/runs` verifies the publication, completion seal and bounded derived
+documents by key. Full archive loads validate canonical results with the shared
+strict validator and reuse the existing filters, sorts, query-bound cursors,
+exact totals, replay inputs and cache admission. The store consumes all internal
+database pages. Invalid catalog candidates stay private and storage outages
+surface as errors. Report bytes are hash/size checked against their publication
+reference.
+
+Local imports/exports and a repeatable no-cloud verification command are in the
+[AWS persistence README](aws-metronome-local-verification.md). Partial imports have
+an immutable source marker and cannot be resumed by an ordinary runner. The
+importer currently rejects duplicate raw result rows explicitly before writing;
+source archives remain intact. Full-size database performance and actual AWS
+permissions/durability remain unverified. This does not change replay asset URLs
+or introduce a browser dependency on public Showdown hosts.
+
 The initial surface is:
 
 - `GET /api/runs`

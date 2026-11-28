@@ -1,0 +1,114 @@
+{
+  "Policies": [
+    {
+      "Policy": {
+        "Id": "IamPolicyAutopilot",
+        "Version": "2012-10-17",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": [
+              "dynamodb:ConditionCheckItem",
+              "dynamodb:DeleteItem",
+              "dynamodb:GetItem",
+              "dynamodb:PutItem",
+              "dynamodb:Query",
+              "dynamodb:ReadDataForReplication",
+              "dynamodb:UpdateItem"
+            ],
+            "Resource": [
+              "arn:aws:dynamodb:ap-southeast-1:206690614118:table/metronome-lab-tournaments",
+              "arn:aws:dynamodb:ap-southeast-1:206690614118:table/metronome-lab-tournaments/index/*"
+            ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "kms:Decrypt"
+            ],
+            "Resource": [
+              "arn:aws:kms:ap-southeast-1:206690614118:key/*"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "kms:ViaService": [
+                  "dynamodb.ap-southeast-1.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "kms:Decrypt",
+              "kms:GenerateDataKey"
+            ],
+            "Resource": [
+              "arn:aws:kms:ap-southeast-1:206690614118:key/*"
+            ],
+            "Condition": {
+              "StringEquals": {
+                "kms:ViaService": [
+                  "s3.ap-southeast-1.amazonaws.com"
+                ]
+              }
+            }
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "s3:GetObject",
+              "s3:GetObjectLegalHold",
+              "s3:GetObjectRetention",
+              "s3:GetObjectTagging",
+              "s3:GetObjectVersion",
+              "s3:PutObject",
+              "s3:PutObjectAcl",
+              "s3:PutObjectLegalHold",
+              "s3:PutObjectRetention",
+              "s3:PutObjectTagging"
+            ],
+            "Resource": [
+              "arn:aws:s3:::*/*",
+              "arn:aws:s3:ap-southeast-1:206690614118:accesspoint/*/object/*"
+            ]
+          },
+          {
+            "Effect": "Allow",
+            "Action": [
+              "s3-object-lambda:GetObject",
+              "s3-object-lambda:PutObject"
+            ],
+            "Resource": [
+              "arn:aws:s3:::*/*",
+              "arn:aws:s3:ap-southeast-1:206690614118:accesspoint/*/object/*"
+            ]
+          }
+        ]
+      },
+      "PolicyType": "Identity"
+    }
+  ],
+  "Generator": {
+    "tool": "iam-policy-autopilot",
+    "version": "0.4.0",
+    "inputs": [
+      {
+        "path": "simulator/src/dynamodb/completion.js",
+        "sha256": "19d8811c0d59cb8a39930630518878469a06547a54d4a13faf4a608ba536d95f"
+      },
+      {
+        "path": "simulator/src/dynamodb/journal.js",
+        "sha256": "03014d93af573abce8a152bfcfed57f046c69c625f58f440e2e603510c757dcb"
+      },
+      {
+        "path": "simulator/src/dynamodb/runtime.js",
+        "sha256": "b80dbb2d85ed0ecd87875da7adf487bf14a46292a8112088ab00a94809d60965"
+      },
+      {
+        "path": "simulator/src/dynamodb/s3-objects.js",
+        "sha256": "d873e04be46c3c07c4fe3e784873e6ba7200976077bba493b6c50ccb95a8bfe9"
+      }
+    ]
+  }
+}

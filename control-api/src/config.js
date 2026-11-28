@@ -32,8 +32,27 @@ function readConfig(env = process.env) {
     if (!NAME.test(value) || value.length > 63) throw new Error(`${key} must be a DNS label`);
     return value;
   };
+  const storageBackend = env.TOURNAMENT_STORAGE_BACKEND || 'filesystem';
+  if (!['filesystem', 'dynamodb'].includes(storageBackend)) {
+    throw new Error('TOURNAMENT_STORAGE_BACKEND must be filesystem or dynamodb');
+  }
+  const storage = storageBackend === 'dynamodb' ? {
+    storageBackend,
+    tableName: required('DYNAMODB_TABLE_NAME'), region: required('AWS_REGION'),
+    reportBucket: required('TOURNAMENT_REPORT_BUCKET'),
+    runnerServiceAccount: name('RUNNER_SERVICE_ACCOUNT'),
+    publisherServiceAccount: name('PUBLISHER_SERVICE_ACCOUNT'),
+  } : {};
+  if (storageBackend === 'dynamodb' &&
+      (!/^[A-Za-z0-9_.-]{3,255}$/.test(storage.tableName) ||
+       !/^[a-z]{2}(?:-[a-z]+)+-\d+$/.test(storage.region) ||
+       !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(storage.reportBucket))) {
+    throw new Error('Invalid DynamoDB table, AWS Region or report bucket');
+  }
   const config = {namespace: name('CONTROL_NAMESPACE'), image: required('RUNNER_IMAGE'),
-    stateClaim: name('RUNNER_STATE_CLAIM'), archiveClaim: name('ARCHIVE_CLAIM'),
+    stateClaim: storageBackend === 'filesystem' ? name('RUNNER_STATE_CLAIM') : null,
+    archiveClaim: storageBackend === 'filesystem' ? name('ARCHIVE_CLAIM') : null,
+    ...storage,
     secretName: name('RUNNER_STATUS_SECRET'), simulatorUrl: required('SIMULATOR_BASE_URL'),
     rulesVersion: required('RULES_VERSION'), simulatorVersion: required('SIMULATOR_VERSION'),
     auth: readAuthConfig(env), statusToken: required('RUNNER_STATUS_TOKEN'),

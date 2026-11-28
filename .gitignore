@@ -21,4 +21,8 @@ explorer-web/public/showdown/vendor/
 *.tfstate
 *.tfstate.*
 *.tfplan
-/infra/aws/lab/lab.auto.tfvars
+/infra/aws/*/*.auto.tfvars
+/infra/aws/*/*.auto.tfvars.json
+/infra/aws/*/terraform.tfvars
+/infra/aws/*/terraform.tfvars.json
+/k8s/aws/archive/deployment.env

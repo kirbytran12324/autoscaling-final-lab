@@ -45,6 +45,12 @@ class RunManager {
         secretName: this.config.secretName, simulatorUrl: this.config.simulatorUrl,
         rulesVersion: this.config.rulesVersion, simulatorVersion: this.config.simulatorVersion,
         statusPort: this.config.statusPort,
+        ...(this.config.storageBackend === 'dynamodb' ? {
+          storageBackend: 'dynamodb', tableName: this.config.tableName,
+          region: this.config.region, reportBucket: this.config.reportBucket,
+          runnerServiceAccount: this.config.runnerServiceAccount,
+          publisherServiceAccount: this.config.publisherServiceAccount,
+        } : {}),
       }};
     try { await this.kube.create('configmaps', this.resource(SLOT, record)); }
     catch (error) {

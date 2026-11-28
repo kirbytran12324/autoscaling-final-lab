@@ -15,21 +15,41 @@ function requiredStateRoot(environment = process.env) {
   return value;
 }
 
+function createArtifactBackend(environment = process.env) {
+  const backend = environment.TOURNAMENT_STORAGE_BACKEND || 'filesystem';
+  if (backend === 'filesystem') {
+    const stateRoot = requiredStateRoot(environment);
+    return {store: new FilesystemArtifactStore({stateRoot}), close() {}, readiness: async () => {
+      await access(stateRoot, constants.R_OK);
+      return (await stat(stateRoot)).isDirectory();
+    }};
+  }
+  if (backend !== 'dynamodb') throw new Error('TOURNAMENT_STORAGE_BACKEND must be filesystem or dynamodb');
+  const {createJournalFromEnvironment} = require('../../simulator/src/dynamodb/runtime');
+  const {createObjectStoreFromEnvironment} = require('../../simulator/src/dynamodb/object-store');
+  const {DynamoArtifactStore} = require('./dynamodb-artifact-store');
+  const runtime = createJournalFromEnvironment(environment);
+  let objects;
+  try { objects = createObjectStoreFromEnvironment(environment); }
+  catch (error) { runtime.close(); throw error; }
+  return {store: new DynamoArtifactStore({journal: runtime.journal, objectStore: objects.objectStore}),
+    readiness: async () => { await runtime.journal.checkPublicationAccess(); return true; },
+    close() { runtime.close(); objects.close(); }};
+}
+
 function startServer(environment = process.env) {
   const port = Number(environment.PORT || 3001);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('PORT must be an integer between 1 and 65535');
   }
   const host = environment.HOST || '0.0.0.0';
-  const stateRoot = requiredStateRoot(environment);
-  const store = new FilesystemArtifactStore({stateRoot});
+  const backend = createArtifactBackend(environment);
+  const {store} = backend;
   const replays = new ReplayService({store, generate: createReplayClient({
     baseUrl: environment.SIMULATOR_BASE_URL || 'http://127.0.0.1:3000',
   })});
-  const server = createServer(createApp({store, replays, readiness: async () => {
-    await access(stateRoot, constants.R_OK);
-    return (await stat(stateRoot)).isDirectory();
-  }}));
+  const server = createServer(createApp({store, replays, readiness: backend.readiness}));
+  server.once('close', () => backend.close());
   server.listen(port, host, () => {
     console.log(`Explorer API listening on http://${host}:${port}`);
   });
@@ -47,4 +67,4 @@ if (require.main === module) {
   process.once('SIGINT', shutdown);
 }
 
-module.exports = {requiredStateRoot, startServer};
+module.exports = {requiredStateRoot, createArtifactBackend, startServer};

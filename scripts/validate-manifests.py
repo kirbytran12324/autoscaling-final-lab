@@ -1,7 +1,11 @@
 """Render Kustomizations, verify workload boundaries and optionally validate schemas."""
 import argparse
+import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 
 import yaml
 
@@ -21,6 +25,45 @@ def render(directory):
                   for obj in objects]
     assert len(identities) == len(set(identities)), f"duplicate resources in {directory}"
     return objects
+
+
+def render_aws_archive(k8s):
+    with TemporaryDirectory(prefix="aws-archive-render-") as temporary:
+        tree = Path(temporary) / "k8s"
+        for relative in ("base", "explorer", "aws/archive"):
+            shutil.copytree(k8s / relative, tree / relative,
+                            ignore=shutil.ignore_patterns("deployment.env"))
+        archive = tree / "aws/archive"
+        shutil.copyfile(archive / "deployment.env.example", archive / "deployment.env")
+        return render(archive)
+
+
+def validate_aws_archive(objects):
+    kinds = {obj["kind"] for obj in objects}
+    assert kinds.isdisjoint({"Job", "CronJob", "PersistentVolume", "PersistentVolumeClaim"}), (
+        "the AWS archive overlay must not start tournaments or manage persistent volumes")
+
+    deployments = {obj["metadata"]["name"]: obj for obj in objects if obj["kind"] == "Deployment"}
+    containers = {"metronome-simulator": "simulator", "metronome-explorer-api": "api",
+                  "metronome-explorer-web": "web"}
+    assert deployments.keys() == containers.keys(), "unexpected AWS archive workloads"
+    registry = r"[0-9]{12}\.dkr\.ecr\.ap-southeast-1\.amazonaws\.com"
+    for name, container_name in containers.items():
+        pod = deployments[name]["spec"]["template"]["spec"]
+        image, = [container["image"] for container in pod["containers"] if container["name"] == container_name]
+        assert re.fullmatch(rf"{registry}/{name}@sha256:[0-9a-f]{{64}}", image), (
+            f"{name} must use a digest-pinned ECR image")
+
+    for obj in objects:
+        if obj["kind"] == "Service":
+            assert obj["spec"].get("type", "ClusterIP") == "ClusterIP", "AWS archive services must be private"
+    namespace, = [obj for obj in objects if obj["kind"] == "Namespace"]
+    assert namespace["metadata"]["labels"]["elbv2.k8s.aws/pod-readiness-gate-inject"] == "enabled"
+    ingress, = [obj for obj in objects if obj["kind"] == "Ingress"]
+    annotations = ingress["metadata"]["annotations"]
+    assert ingress["spec"]["ingressClassName"] == "alb"
+    assert annotations["alb.ingress.kubernetes.io/scheme"] == "internal"
+    assert json.loads(annotations["alb.ingress.kubernetes.io/listen-ports"]) == [{"HTTPS": 443}]
 
 
 def validate_azure(directory, objects):
@@ -77,10 +120,15 @@ def main():
     args = parser.parse_args()
     count = 0
     all_objects = []
-    for source in sorted((ROOT / "k8s").rglob("kustomization.yaml")):
+    k8s = ROOT / "k8s"
+    for source in sorted(k8s.rglob("kustomization.yaml")):
         directory = source.parent
-        objects = render(directory)
-        if directory.is_relative_to(ROOT / "k8s" / "azure"):
+        if directory == k8s / "aws/archive":
+            objects = render_aws_archive(k8s)
+            validate_aws_archive(objects)
+        else:
+            objects = render(directory)
+        if directory.is_relative_to(k8s / "azure"):
             validate_azure(directory, objects)
         all_objects.extend(objects)
         count += 1

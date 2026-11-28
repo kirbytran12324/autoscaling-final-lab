@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'simulator/**'
+      - 'scripts/dynamodb/**'
       - 'explorer-api/**'
       - 'explorer-web/**'
       - 'load-test/**'
@@ -15,7 +16,11 @@ on:
       - 'scripts/install-kubeconform.py'
       - 'scripts/requirements-validation.txt'
       - 'scripts/check-web-image.mjs'
+      - 'scripts/prepare-aws-archive-fixture.py'
+      - 'scripts/verify-aws-archive.py'
+      - 'scripts/test/test_delivery*.py'
       - 'scripts/*dev-promotion.py'
+      - 'scripts/release_record.py'
       - '.dockerignore'
       - '.github/workflows/**'
       - 'control-api/**'

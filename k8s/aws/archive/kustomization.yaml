@@ -1,0 +1,67 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: autoscaling-lab
+
+resources:
+  - ../../base
+  - ../../explorer
+  - archive.yaml
+  - ingress.yaml
+
+configMapGenerator:
+  - name: metronome-aws-handoff
+    envs:
+      - deployment.env
+
+patches:
+  - path: explorer-dynamodb.yaml
+  - target:
+      kind: Deployment
+      name: metronome-simulator
+    patch: |-
+      - op: add
+        path: /spec/template/spec/automountServiceAccountToken
+        value: false
+  - target:
+      kind: ConfigMap
+      name: metronome-explorer-web-runtime
+    patch: |-
+      - op: replace
+        path: /data/runtime-config.js
+        value: |
+          'use strict';
+          window.METRONOME_CONFIG = Object.freeze({
+            controlEnabled: false,
+            showdownAssetBaseUrl: '',
+          });
+
+replacements:
+  - source: {kind: ConfigMap, name: metronome-aws-handoff, fieldPath: data.APP_HOSTNAME}
+    targets:
+      - select: {kind: Ingress, name: metronome-archive}
+        fieldPaths: ['spec.rules.0.host']
+  - source: {kind: ConfigMap, name: metronome-aws-handoff, fieldPath: data.ALB_CERTIFICATE_ARN}
+    targets:
+      - select: {kind: Ingress, name: metronome-archive}
+        fieldPaths: ['metadata.annotations.[alb.ingress.kubernetes.io/certificate-arn]']
+  - source: {kind: ConfigMap, name: metronome-aws-handoff, fieldPath: data.ALB_SECURITY_GROUP_ID}
+    targets:
+      - select: {kind: Ingress, name: metronome-archive}
+        fieldPaths: ['metadata.annotations.[alb.ingress.kubernetes.io/security-groups]']
+  - source: {kind: ConfigMap, name: metronome-aws-handoff, fieldPath: data.ALB_PRIVATE_SUBNET_IDS}
+    targets:
+      - select: {kind: Ingress, name: metronome-archive}
+        fieldPaths: ['metadata.annotations.[alb.ingress.kubernetes.io/subnets]']
+  - source: {kind: ConfigMap, name: metronome-aws-handoff, fieldPath: data.SIMULATOR_IMAGE}
+    targets:
+      - select: {kind: Deployment, name: metronome-simulator}
+        fieldPaths: ['spec.template.spec.containers.[name=simulator].image']
+  - source: {kind: ConfigMap, name: metronome-aws-handoff, fieldPath: data.EXPLORER_API_IMAGE}
+    targets:
+      - select: {kind: Deployment, name: metronome-explorer-api}
+        fieldPaths: ['spec.template.spec.containers.[name=api].image']
+  - source: {kind: ConfigMap, name: metronome-aws-handoff, fieldPath: data.EXPLORER_WEB_IMAGE}
+    targets:
+      - select: {kind: Deployment, name: metronome-explorer-web}
+        fieldPaths: ['spec.template.spec.containers.[name=web].image']
