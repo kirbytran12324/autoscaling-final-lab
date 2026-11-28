@@ -1,0 +1,33 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: metronome-explorer-api
+spec:
+  template:
+    spec:
+      serviceAccountName: metronome-explorer-api
+      volumes:
+        - name: tournament-state
+          $patch: delete
+      containers:
+        - name: api
+          volumeMounts:
+            - mountPath: /data/tournaments
+              $patch: delete
+          env:
+            - name: TOURNAMENT_STATE_ROOT
+              $patch: delete
+            - name: TOURNAMENT_STORAGE_BACKEND
+              value: dynamodb
+            - name: AWS_REGION
+              value: ap-southeast-1
+            - name: DYNAMODB_TABLE_NAME
+              valueFrom:
+                configMapKeyRef:
+                  name: metronome-aws-handoff
+                  key: DYNAMODB_TABLE_NAME
+            - name: TOURNAMENT_REPORT_BUCKET
+              valueFrom:
+                configMapKeyRef:
+                  name: metronome-aws-handoff
+                  key: TOURNAMENT_REPORT_BUCKET

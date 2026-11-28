@@ -1,0 +1,107 @@
+name: Copy Verified Archive Images to ECR
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: Successful Publish Verified Images run ID
+        required: true
+        type: string
+      release_attempt:
+        description: Attempt number of that release
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: metronome-ecr-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      vars.ECR_PUBLISH_ENABLED == 'true' &&
+      github.repository == 'kirbytran12324/autoscaling-final-lab' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ecr-publish
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      packages: read
+    env:
+      RELEASE_RUN: ${{ inputs.release_run }}
+      RELEASE_ATTEMPT: ${{ inputs.release_attempt }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      AWS_REGION: ap-southeast-1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify the selected release run and attempt
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$RELEASE_RUN" =~ ^[1-9][0-9]*$ && "$RELEASE_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          [[ "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]
+          workflow_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yaml" --jq .id)"
+          commit="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN/attempts/$RELEASE_ATTEMPT" |
+            jq -er --arg repository "$GITHUB_REPOSITORY" --arg workflow "$workflow_id" \
+              --arg run "$RELEASE_RUN" --arg attempt "$RELEASE_ATTEMPT" '
+                select((.workflow_id | tostring) == $workflow and (.id | tostring) == $run and
+                  (.run_attempt | tostring) == $attempt and .conclusion == "success" and
+                  .status == "completed" and .head_branch == "main" and
+                  .head_repository.full_name == $repository and
+                  (.event == "push" or .event == "workflow_dispatch")) |
+                .head_sha | select(test("^[0-9a-f]{40}$"))')"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release-${{ inputs.release_attempt }}
+          run-id: ${{ inputs.release_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/source-release
+      - name: Check the release record and prepare the copy tool
+        env:
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          python3 scripts/aws_ecr_release.py verify "$RUNNER_TEMP/source-release/release.json" \
+            --commit "$RELEASE_COMMIT" --run "$RELEASE_RUN" --attempt "$RELEASE_ATTEMPT" \
+            --account "$AWS_ACCOUNT_ID"
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
+      - name: Assume the ECR-only role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-region: ap-southeast-1
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/metronome-lab-ecr-publish
+          role-session-name: ecr-copy-${{ github.run_id }}
+      - name: Copy without rebuilding and verify ECR digests
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/metronome-registry-auth.json"
+          trap 'rm -f "$REGISTRY_AUTH_FILE"' EXIT
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          aws ecr get-login-password --region "$AWS_REGION" |
+            skopeo login "$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com" --username AWS --password-stdin
+          python3 scripts/aws_ecr_release.py publish "$RUNNER_TEMP/source-release/release.json" \
+            --commit "$RELEASE_COMMIT" --run "$RELEASE_RUN" --attempt "$RELEASE_ATTEMPT" \
+            --account "$AWS_ACCOUNT_ID" --output "$RUNNER_TEMP/ecr-release.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ecr-archive-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ecr-release.json
+          if-no-files-found: error
+          retention-days: 30
