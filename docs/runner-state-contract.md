@@ -5,6 +5,11 @@ remaining active through Phase 10.
 
 This contract defines which runner artifacts are authoritative, when a battle is accepted, and how the singleton runner resumes after its Pod restarts. The tournament rules and architecture remain authoritative in [technical-design.md](technical-design.md).
 
+This remains the active filesystem contract. The additive AWS-first
+[DynamoDB persistence contract](aws-metronome-persistence-contract.md) documents
+the new local group-journal slice, including transactional ownership fencing.
+It does not switch runner backends or replace filesystem/Azure recovery.
+
 ## Persistent artifacts
 
 The runner uses one PVC as a state root and retains each tournament in its own

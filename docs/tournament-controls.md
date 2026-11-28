@@ -4,6 +4,45 @@ The application supports authenticated creation, progress/log monitoring,
 pause/resume, and validated archive publication. The existing explorer API stays
 GET-only and archive-only. Application deployment does not start a tournament.
 
+## Optional AWS database mode
+
+Filesystem behavior below remains the default. Local AWS implementation is now
+available through `TOURNAMENT_STORAGE_BACKEND=dynamodb`. Kubernetes ConfigMaps
+retain the one global reservation and frozen run configuration. DynamoDB stores
+run evidence and checks a monotonically increasing ownership epoch on every new
+accepted write. These authorities do not compete: Kubernetes admits a run;
+database conditions fence its writer. Ordinary deployment and configuration
+checks never create a tournament.
+
+The control API additionally requires `DYNAMODB_TABLE_NAME`, `AWS_REGION`,
+`TOURNAMENT_REPORT_BUCKET`, `RUNNER_SERVICE_ACCOUNT` and
+`PUBLISHER_SERVICE_ACCOUNT`. AWS mode does not require active/archive PVC names.
+Those values, the image and run identity are frozen in the reservation and
+registry, so an API restart with new deployment settings cannot redirect an
+existing run. Only explicit new runs use newly configured settings.
+
+Generated database Jobs invoke `src/runner-cli.js` or `src/publish-cli.js` in
+the standard simulator image. They select their
+separate ServiceAccounts, and mount no application state/archive PVC. The runner
+uses its Pod UID and a unique process incarnation for ownership. A replacement
+reads durable records and claims a new epoch; deposed processes cannot commit
+new records, checkpoints or failure transitions. Existing Job drain, pause/resume
+and publisher-removal gates remain in place. Actual EKS Pod Identity and Job
+handoff have not been exercised in a cluster.
+
+Finalization freezes acceptance and validates the complete canonical tournament
+before marking it completed. Publication independently validates, generates and
+verifies the report object, then commits immutable discovery visibility. A
+publisher retry never reruns accepted battles. Status and logs are operational
+projections; no telemetry determines accepted results or recovery correctness.
+
+See the [local runtime and tests](aws-metronome-local-verification.md),
+[storage contract](aws-metronome-persistence-contract.md), and
+[Terraform planning handoff](aws-metronome-terraform-planning.md). The standard
+image starts the simulator server by default. Starting a tournament requires an
+explicit runner Job. Registry publication and AWS digest promotion are later
+delivery work.
+
 For AWS managed login, required configuration, the proxy trust boundary, logout,
 and the later Terraform handoff, see [Operator authentication](control-authentication.md).
 The bearer instructions below describe the separately selected local mode.
