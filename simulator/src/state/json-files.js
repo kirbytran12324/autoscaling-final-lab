@@ -57,20 +57,18 @@ async function atomicWriteJson(filePath, value) {
   }
 }
 
-async function atomicCreateJson(filePath, value) {
-  const serialized = serializeJsonLine(value);
-  const directory = dirname(filePath);
+async function atomicCreateFile(filePath, body, {temporaryDirectory = dirname(filePath), mode} = {}) {
   const temporaryPath = join(
-    directory,
+    temporaryDirectory,
     `.${basename(filePath)}.${process.pid}.${randomUUID()}.tmp`
   );
   let temporaryFile;
   let ownsTemporaryFile = false;
 
   try {
-    temporaryFile = await open(temporaryPath, 'wx');
+    temporaryFile = await open(temporaryPath, 'wx', mode);
     ownsTemporaryFile = true;
-    await temporaryFile.writeFile(serialized, 'utf8');
+    await temporaryFile.writeFile(body);
     await temporaryFile.sync();
     await temporaryFile.close();
     temporaryFile = undefined;
@@ -96,6 +94,10 @@ async function atomicCreateJson(filePath, value) {
 
     throw error;
   }
+}
+
+async function atomicCreateJson(filePath, value) {
+  return atomicCreateFile(filePath, serializeJsonLine(value));
 }
 
 async function readJsonFile(filePath, description) {
@@ -125,6 +127,7 @@ async function readJsonFile(filePath, description) {
 module.exports = {
   serializeJsonLine,
   atomicWriteJson,
+  atomicCreateFile,
   atomicCreateJson,
   readJsonFile,
 };

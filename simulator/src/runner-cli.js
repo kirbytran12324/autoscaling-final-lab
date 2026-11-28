@@ -1,18 +1,18 @@
 'use strict';
 
+const {randomUUID} = require('node:crypto');
 const sampleRosterConfiguration = require('../config/sample_roster.json');
 const {runTournament} = require('./runner');
 const {resolveRunDirectory} = require('./runner-state');
 const {createSimulatorClient} = require('./simulator-client');
 const {selectTournamentRoster} = require('./tournament');
 const {startStatusServer} = require('./runner/status-server');
+const {validateRunIdentity} = require('./state/contracts');
 
-const REQUIRED_ENVIRONMENT = Object.freeze([
+const IDENTITY_ENVIRONMENT = Object.freeze([
   'TOURNAMENT_RUN_ID',
   'TOURNAMENT_MODE',
   'TOURNAMENT_SEED',
-  'TOURNAMENT_STATE_ROOT',
-  'SIMULATOR_BASE_URL',
   'RUNNER_CONCURRENCY',
   'RULES_VERSION',
   'SIMULATOR_VERSION',
@@ -46,43 +46,11 @@ function nonNegativeInteger(value, name) {
   return Number(value);
 }
 
-function parseRuntimeConfiguration(env) {
-  if (env === null || typeof env !== 'object' || Array.isArray(env)) {
-    throw new TypeError('Environment must be an object');
-  }
-
-  const values = Object.fromEntries(REQUIRED_ENVIRONMENT.map(name => [
-    name,
-    requiredEnvironment(env, name),
-  ]));
-
-  if (values.TOURNAMENT_MODE !== 'sample' &&
-      values.TOURNAMENT_MODE !== 'full') {
+function parseIdentityConfiguration(env) {
+  const values = Object.fromEntries(IDENTITY_ENVIRONMENT.map(name => [name, requiredEnvironment(env, name)]));
+  if (!['sample', 'full'].includes(values.TOURNAMENT_MODE)) {
     throw new TypeError('TOURNAMENT_MODE must be "sample" or "full"');
   }
-
-  let simulatorUrl;
-
-  try {
-    simulatorUrl = new URL(values.SIMULATOR_BASE_URL);
-  } catch {
-    throw new TypeError('SIMULATOR_BASE_URL must be a valid HTTP(S) URL');
-  }
-
-  if (simulatorUrl.protocol !== 'http:' && simulatorUrl.protocol !== 'https:') {
-    throw new TypeError('SIMULATOR_BASE_URL must be a valid HTTP(S) URL');
-  }
-
-  const runnerConcurrency = positiveInteger(
-    values.RUNNER_CONCURRENCY,
-    'RUNNER_CONCURRENCY'
-  );
-  const requestTimeoutMs = env.SIMULATOR_REQUEST_TIMEOUT_MS === undefined
-    ? undefined
-    : nonNegativeInteger(
-      requiredEnvironment(env, 'SIMULATOR_REQUEST_TIMEOUT_MS'),
-      'SIMULATOR_REQUEST_TIMEOUT_MS'
-    );
   const identity = {
     runId: values.TOURNAMENT_RUN_ID,
     mode: values.TOURNAMENT_MODE,
@@ -90,13 +58,48 @@ function parseRuntimeConfiguration(env) {
     rulesVersion: values.RULES_VERSION,
     simulatorVersion: values.SIMULATOR_VERSION,
     simulatorImage: values.SIMULATOR_IMAGE,
-    runnerConcurrency,
+    runnerConcurrency: positiveInteger(values.RUNNER_CONCURRENCY, 'RUNNER_CONCURRENCY'),
   };
+  validateRunIdentity(identity);
+  return identity;
+}
 
-  resolveRunDirectory(values.TOURNAMENT_STATE_ROOT, identity.runId);
+function parseRuntimeConfiguration(env) {
+  if (env === null || typeof env !== 'object' || Array.isArray(env)) {
+    throw new TypeError('Environment must be an object');
+  }
+
+  const backend = env.TOURNAMENT_STORAGE_BACKEND || 'filesystem';
+  if (!['filesystem', 'dynamodb'].includes(backend)) throw new TypeError('Invalid TOURNAMENT_STORAGE_BACKEND');
+  const identity = parseIdentityConfiguration(env);
+  const simulatorBaseUrl = requiredEnvironment(env, 'SIMULATOR_BASE_URL');
+
+  let simulatorUrl;
+
+  try {
+    simulatorUrl = new URL(simulatorBaseUrl);
+  } catch {
+    throw new TypeError('SIMULATOR_BASE_URL must be a valid HTTP(S) URL');
+  }
+
+  if ((simulatorUrl.protocol !== 'http:' && simulatorUrl.protocol !== 'https:') ||
+      (backend === 'dynamodb' && (simulatorUrl.username || simulatorUrl.password))) {
+    throw new TypeError('SIMULATOR_BASE_URL must be a valid HTTP(S) URL');
+  }
+
+  const requestTimeoutMs = env.SIMULATOR_REQUEST_TIMEOUT_MS === undefined
+    ? undefined
+    : nonNegativeInteger(
+      requiredEnvironment(env, 'SIMULATOR_REQUEST_TIMEOUT_MS'),
+      'SIMULATOR_REQUEST_TIMEOUT_MS'
+    );
+  const storage = backend === 'dynamodb'
+    ? {backend: require('./dynamodb/runtime').parseBackendConfiguration(env)}
+    : {stateRoot: requiredEnvironment(env, 'TOURNAMENT_STATE_ROOT')};
+  if (storage.stateRoot) resolveRunDirectory(storage.stateRoot, identity.runId);
 
   return {
-    stateRoot: values.TOURNAMENT_STATE_ROOT,
+    ...storage,
     simulatorBaseUrl: simulatorUrl.toString().replace(/\/$/, ''),
     requestTimeoutMs,
     identity,
@@ -171,7 +174,12 @@ async function runCli(options = {}) {
   const stop = () => { live.stopping = true; };
   const signalSource = options.signalSource === undefined ? process : options.signalSource;
   let statusServer;
+  let runtime;
   try {
+    if (configuration.backend) {
+      const factory = options.journalFactory || require('./dynamodb/runtime').createJournalFromEnvironment;
+      runtime = factory(env);
+    }
     if (env.RUNNER_STATUS_PORT !== undefined) {
       statusServer = await startStatusServer({configuration, state: live,
         port: Number(env.RUNNER_STATUS_PORT), token: env.RUNNER_STATUS_TOKEN});
@@ -200,7 +208,8 @@ async function runCli(options = {}) {
         if (live.events.length > 100) live.events.shift();
         stdout(`Tournament event: ${JSON.stringify(value)}`);
       },
-      stateRoot: configuration.stateRoot,
+      ...(runtime ? {journal: runtime.journal, ownerId: `${env.POD_UID || 'local'}:${randomUUID()}`,
+        onSnapshot(snapshot) { live.snapshot = snapshot; }} : {stateRoot: configuration.stateRoot}),
       identity: configuration.identity,
       simulatorClient,
       selectRoster(mode) {
@@ -226,7 +235,7 @@ async function runCli(options = {}) {
         summary.tournamentComplete === true) {
       stdout(
         `Tournament completed: runId=${configuration.identity.runId} ` +
-          `state=${summary.runDirectory}`
+          (runtime ? 'backend=dynamodb' : `state=${summary.runDirectory}`)
       );
       return 0;
     }
@@ -243,6 +252,7 @@ async function runCli(options = {}) {
     signalSource.removeListener('SIGTERM', stop);
     signalSource.removeListener('SIGINT', stop);
     if (statusServer) await new Promise(resolve => statusServer.close(resolve));
+    runtime?.close();
   }
 }
 
@@ -253,6 +263,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  parseIdentityConfiguration,
   parseRuntimeConfiguration,
   runCli,
 };

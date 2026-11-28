@@ -106,9 +106,19 @@ async function runTournament(options) {
     throw new TypeError('onProgress must be a function');
   }
 
+  const stages = options.journal ? require('../dynamodb/runner').createDynamoStages(options) : {
+    plan: () => planTournamentRun(options),
+    execute(plan) {
+      return plan.stage === 'groups'
+        ? executeGroupStagePlan(plan, options)
+        : executeKnockoutPlan(plan, options);
+    },
+  };
+
+  let completed;
   while (true) {
-    if (options.shouldStop?.()) return {interrupted: true, status: 'interrupted'};
-    const plan = await planTournamentRun(options);
+    if (!completed && options.shouldStop?.()) return {interrupted: true, status: 'interrupted'};
+    const plan = completed || await stages.plan();
     emitRunnerEvent(options, {type: 'stage', stage: plan.stage || plan.status,
       ...(plan.acceptedResultCount === undefined ? {} : {acceptedResultCount: plan.acceptedResultCount})});
 
@@ -126,6 +136,7 @@ async function runTournament(options) {
         tournamentComplete: plan.status === 'completed',
         runDirectory: plan.runDirectory,
         metadata: plan.metadata,
+        ...(plan.acceptedResultCount === undefined ? {} : {acceptedResultCount: plan.acceptedResultCount}),
       };
     }
 
@@ -136,23 +147,20 @@ async function runTournament(options) {
       );
     }
 
-    if (plan.stage === 'groups') {
-      const progress = await executeGroupStagePlan(plan, options);
-      await onProgress(progress);
-      if (progress.interrupted) return {...progress, status: 'interrupted'};
+    if (plan.stage !== 'groups' && plan.stage !== 'knockout') {
+      throw new Error(
+        `Unknown non-terminal tournament planner stage "${String(plan.stage)}"`
+      );
+    }
+    const progress = await stages.execute(plan);
+    if (progress?.terminal) {
+      completed = progress;
       continue;
     }
-
-    if (plan.stage === 'knockout') {
-      const progress = await executeKnockoutPlan(plan, options);
+    if (progress !== undefined) {
       await onProgress(progress);
       if (progress.interrupted) return {...progress, status: 'interrupted'};
-      continue;
     }
-
-    throw new Error(
-      `Unknown non-terminal tournament planner stage "${String(plan.stage)}"`
-    );
   }
 }
 

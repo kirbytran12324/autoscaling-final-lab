@@ -1,4 +1,16 @@
-FROM node:24.20.0-bookworm-slim AS runtime
+FROM node:24.22.3-alpine3.24@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS node-base
+
+RUN npm install --global --ignore-scripts --no-audit --no-fund --cache /tmp/npm-install-cache npm@11.21.3 \
+    && rm -rf /tmp/npm-install-cache
+
+FROM node-base AS dependencies
+
+WORKDIR /app/simulator
+COPY simulator/package.json simulator/package-lock.json ./
+RUN npm ci --omit=dev --omit=optional --ignore-scripts \
+    && find node_modules/pokemon-showdown -type f -name '*.js.map' -delete
+
+FROM node-base AS runtime
 
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
@@ -6,8 +18,8 @@ ENV PORT=3001
 
 WORKDIR /app
 
-COPY simulator/package.json simulator/package-lock.json ./simulator/
-RUN cd simulator && npm ci --omit=dev --ignore-scripts
+COPY --from=dependencies /app/simulator/node_modules ./simulator/node_modules
+COPY simulator/package.json ./simulator/
 COPY --chown=node:node simulator/src ./simulator/src
 COPY --chown=node:node explorer-api/package.json ./explorer-api/package.json
 COPY --chown=node:node explorer-api/src ./explorer-api/src

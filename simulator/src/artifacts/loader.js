@@ -8,6 +8,7 @@ const {identityFromMetadata, speciesFromRoster} = require('./common');
 const {GROUP_NAMES, REQUIRED_FILES} = require('./constants');
 const {validateStandings} = require('./standings');
 const {validateBracket} = require('./bracket');
+const {validateFailureRecords} = require('./failures');
 
 async function loadTournamentArtifacts({stateRoot, runId}) {
   const runDirectory = resolveRunDirectory(stateRoot, runId);
@@ -20,6 +21,19 @@ async function loadTournamentArtifacts({stateRoot, runId}) {
       readRequiredJson(runDirectory, 'standings.json'),
       readRequiredJson(runDirectory, 'bracket.json'),
     ]);
+
+  const failures = await readOptionalFailures(runDirectory, runId);
+  return {
+    runDirectory,
+    ...validateTournamentArtifacts({metadata, roster, rawResults, checkpoint,
+      standings, bracket, failures}, runId),
+  };
+}
+
+// Storage adapters supply canonical values directly. Validation never needs a
+// temporary filesystem archive and remains identical for every backend.
+function validateTournamentArtifacts({metadata, roster, rawResults, checkpoint,
+  standings, bracket, failures = []}, runId = metadata?.runId) {
 
   if (metadata.runId !== runId) {
     throw new Error(
@@ -92,11 +106,11 @@ async function loadTournamentArtifacts({stateRoot, runId}) {
     throw new Error('Run metadata completion time precedes its start time');
   }
 
-  const failures = await readOptionalFailures(runDirectory, runId);
+  if (!Array.isArray(failures)) throw new TypeError('Failure records must be an array');
+  validateFailureRecords(failures, runId);
   const results = [...completed.values()];
 
   return {
-    runDirectory,
     sourceFiles: [...REQUIRED_FILES, ...(failures.length > 0 ? ['failures.jsonl'] : [])],
     metadata,
     roster,
@@ -117,4 +131,4 @@ async function loadTournamentArtifacts({stateRoot, runId}) {
   };
 }
 
-module.exports = {loadTournamentArtifacts};
+module.exports = {loadTournamentArtifacts, validateTournamentArtifacts};

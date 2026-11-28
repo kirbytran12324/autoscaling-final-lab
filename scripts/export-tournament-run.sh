@@ -61,13 +61,19 @@ require_command() {
 
 generate_report() {
   local run_directory="$1"
+  local image_workdir
+  image_workdir="$(docker image inspect --format '{{.Config.WorkingDir}}' "$exporter_image")"
+  case "$image_workdir" in
+    /app|/app/simulator) ;;
+    *) die "Unsupported simulator image working directory: ${image_workdir}" ;;
+  esac
 
   docker run --rm \
     --network none \
     --read-only \
     --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=${run_directory},target=/export/runs/${run_id}" \
-    --mount "type=bind,source=${repository_root}/simulator/src,target=/app/src,readonly" \
+    --mount "type=bind,source=${repository_root}/simulator/src,target=${image_workdir}/src,readonly" \
     --env TOURNAMENT_STATE_ROOT=/export \
     --env TOURNAMENT_RUN_ID="$run_id" \
     "$exporter_image" node src/report-cli.js
