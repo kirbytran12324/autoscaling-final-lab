@@ -11,7 +11,7 @@ resources:
 images:
   - name: metronome-simulator
     newName: ghcr.io/kirbytran12324/metronome-simulator
-    digest: sha256:75618a5f113543a208c9e0ec3bf1e9a1532e984637fe450f4ba5dfad0d7a52fd
+    digest: sha256:14e8f751934acdca8c476ce9f27b55a06f0abd97b6228bbb8bbab70917e5d63b
 
 patches:
   - target:
