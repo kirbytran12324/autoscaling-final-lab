@@ -1,4 +1,4 @@
-// Conservative boundaries for destroying this foundation, not a future app stack.
+// Exact state addresses for teardown after application workloads are removed.
 export const account = '206690614118';
 export const region = 'ap-southeast-1';
 export const cluster = 'metronome-lab';
@@ -30,6 +30,20 @@ const addresses = [
   ]),
 ];
 export const allowedAddresses = new Set(addresses);
+const appInfrastructureAddresses = new Set([
+  ...['runner', 'publisher', 'explorer'].flatMap(name => [
+    `aws_iam_role.tournament["${name}"]`, `aws_iam_role_policy.tournament["${name}"]`,
+    `aws_eks_pod_identity_association.tournament["${name}"]`,
+  ]),
+  'aws_vpc_endpoint.tournament_dynamodb[0]', 'aws_vpc_endpoint.tournament_s3[0]',
+  'aws_iam_role.load_balancer_controller[0]', 'aws_iam_role_policy.load_balancer_controller[0]',
+  'aws_eks_pod_identity_association.load_balancer_controller[0]', 'aws_security_group.archive_alb[0]',
+  'aws_vpc_security_group_ingress_rule.archive_alb_from_cloudfront[0]',
+  'aws_vpc_security_group_egress_rule.archive_alb_to_web[0]',
+  'aws_vpc_security_group_ingress_rule.web_from_archive_alb[0]',
+]);
+const allowed = (address, includeAppInfrastructure) => allowedAddresses.has(address) ||
+  (includeAppInfrastructure && appInfrastructureAddresses.has(address));
 export const resources = module => [
   ...(module?.resources ?? []), ...(module?.child_modules ?? []).flatMap(resources),
 ];
@@ -41,10 +55,10 @@ export function guardIdentity(identity) {
   }
 }
 
-export function guardState(state) {
+export function guardState(state, includeAppInfrastructure = false) {
   const managed = resources(state.values?.root_module).filter(r => r.mode === 'managed');
   for (const r of managed) {
-    if (!allowedAddresses.has(r.address)) reject(`Unreviewed state resource: ${r.address}`);
+    if (!allowed(r.address, includeAppInfrastructure)) reject(`Unreviewed state resource: ${r.address}`);
     if (r.values?.region && r.values.region !== region) reject(`Unexpected Region: ${r.address}`);
     if (r.values?.arn?.startsWith('arn:aws:')) {
       const owner = r.values.arn.split(':')[4];
@@ -62,13 +76,13 @@ export function guardState(state) {
   return managed;
 }
 
-export function guardDestroyPlan(plan, stateResources) {
+export function guardDestroyPlan(plan, stateResources, includeAppInfrastructure = false) {
   const current = new Set(stateResources.map(r => r.address));
   for (const change of plan.resource_changes ?? []) {
     if (change.mode === 'data') continue;
     const actions = change.change.actions;
     if (actions.length === 1 && actions[0] === 'no-op') continue;
-    if (!allowedAddresses.has(change.address) || !current.has(change.address) ||
+    if (!allowed(change.address, includeAppInfrastructure) || !current.has(change.address) ||
         actions.length !== 1 || actions[0] !== 'delete') {
       reject(`Unexpected destroy action: ${change.address}: ${actions.join(',')}`);
     }

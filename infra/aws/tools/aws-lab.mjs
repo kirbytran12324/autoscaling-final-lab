@@ -62,8 +62,10 @@ function checkVpc(aws, managed) {
 
 export function main(args = process.argv.slice(2), run = execute) {
   const [command, ...flags] = args;
-  if (!['check', 'verify', 'destroy'].includes(command)) throw new Error('Usage: node infra/aws/tools/aws-lab.mjs check|verify|destroy [--confirm-account=206690614118]');
-  if (flags.some(f => f !== `--confirm-account=${account}`)) throw new Error('Unknown argument.');
+  if (!['check', 'verify', 'destroy'].includes(command)) throw new Error('Usage: node infra/aws/tools/aws-lab.mjs check|verify|destroy [--confirm-account=206690614118] [--include-app-infrastructure]');
+  const includeAppInfrastructure = flags.includes('--include-app-infrastructure');
+  if (flags.some(f => f !== `--confirm-account=${account}` &&
+    !(command === 'destroy' && f === '--include-app-infrastructure'))) throw new Error('Unknown argument.');
   if (command === 'destroy' && !flags.includes(`--confirm-account=${account}`)) throw new Error('Destroy requires explicit --confirm-account=206690614118. This deletes the foundation and its logs.');
   const {tf, aws} = createCommands(run);
   guardIdentity(aws('sts', 'get-caller-identity'));
@@ -76,7 +78,7 @@ export function main(args = process.argv.slice(2), run = execute) {
     return;
   }
   const state = JSON.parse(tf('show', '-json'));
-  const managed = guardState(state);
+  const managed = guardState(state, includeAppInfrastructure);
   if (managed.length === 0) {
     if (command === 'verify') throw new Error('No applied lab resources in this state.');
     console.log('No managed resources in this state. Nothing deleted; this is not an account-wide orphan audit.');
@@ -106,12 +108,18 @@ export function main(args = process.argv.slice(2), run = execute) {
     } else if (command === 'verify') throw new Error('The lab cluster does not exist.');
     checkVpc(aws, managed);
     const planPath = join(directory, 'destroy.tfplan');
-    process.stdout.write(tf('plan', '-destroy', '-input=false', '-lock-timeout=60s', '-no-color', `-out=${planPath}`));
+    // The application, ALB and CloudFront origin must already be gone. The
+    // destroy plan takes its resources from state and needs no live lookups
+    // of their handoff objects or CloudFront-managed security group.
+    const appInputs = includeAppInfrastructure ? ['-var=enable_archive_alb=false',
+      '-var=enable_dynamodb_persistence=false'] : [];
+    process.stdout.write(tf('plan', '-destroy', '-input=false', '-lock-timeout=60s', '-no-color',
+      ...appInputs, `-out=${planPath}`));
     const plan = JSON.parse(tf('show', '-json', planPath));
-    guardDestroyPlan(plan, managed);
+    guardDestroyPlan(plan, managed, includeAppInfrastructure);
     // Apply only the reviewed deletion-only plan, never an implicit fresh plan.
     process.stdout.write(tf('apply', '-input=false', '-no-color', planPath));
-    if (guardState(JSON.parse(tf('show', '-json'))).length) throw new Error('Managed resources remain in state. Rerun diagnosis before claiming cleanup.');
+    if (guardState(JSON.parse(tf('show', '-json')), includeAppInfrastructure).length) throw new Error('Managed resources remain in state. Rerun diagnosis before claiming cleanup.');
     if (aws('eks', 'list-clusters').clusters.includes(cluster)) throw new Error('Cluster remains after teardown.');
     const ownership = [`Name=tag:Lab,Values=${cluster}`, 'Name=tag:ManagedBy,Values=Terraform'];
     const leftovers = [

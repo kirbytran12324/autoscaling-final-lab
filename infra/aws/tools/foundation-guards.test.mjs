@@ -70,6 +70,8 @@ test('unknown and CloudShell interfaces block VPC deletion', () => {
 test('destroy without confirmation and unknown arguments never invoke tools', () => {
   const run = () => assert.fail('No tool should run');
   assert.throws(() => main(['destroy'], run), /explicit/);
+  assert.throws(() => main(['destroy', '--include-app-infrastructure'], run), /explicit/);
+  assert.throws(() => main(['verify', '--include-app-infrastructure'], run), /Unknown/);
   assert.throws(() => main(['destroy', `--confirm-account=${account}`, '--force'], run), /Unknown/);
 });
 
@@ -105,7 +107,7 @@ test('foreign state and AWS failures stop before any deletion', () => {
 });
 
 test('destroy orchestration reviews live inventory and saved plan before applying', () => {
-  for (const blocker of [null, 'pvc', 'interface', 'replacement', 'apply-error']) {
+  for (const blocker of [null, 'pvc', 'load-balancer', 'interface', 'replacement', 'apply-error']) {
     let applied = false;
     let applyAttempted = false;
     const arn = `arn:aws:eks:ap-southeast-1:${account}:cluster/${cluster}`;
@@ -121,7 +123,7 @@ test('destroy orchestration reviews live inventory and saved plan before applyin
           'eks update-kubeconfig': {},
           'ec2 describe-vpcs': {Vpcs: applied ? [] : [{VpcId: 'vpc-owned', IsDefault: false,
             Tags: Object.entries(tags).map(([Key, Value]) => ({Key, Value}))}]},
-          'elbv2 describe-load-balancers': {LoadBalancers: []},
+          'elbv2 describe-load-balancers': {LoadBalancers: blocker === 'load-balancer' ? [{VpcId: 'vpc-owned'}] : []},
           'elb describe-load-balancers': {LoadBalancerDescriptions: []},
           'ec2 describe-instances': {Reservations: []},
           'ec2 describe-network-interfaces': {NetworkInterfaces: blocker === 'interface' ? [{Description: 'CloudShell'}] : []},
@@ -156,4 +158,43 @@ test('destroy orchestration reviews live inventory and saved plan before applyin
     assert.equal(applied, blocker === null);
     assert.equal(applyAttempted, blocker === null || blocker === 'apply-error');
   }
+});
+
+test('app teardown reviews a deletion-only lab plan without retained or CloudFront handoff lookups', () => {
+  const endpoint = {address: 'aws_vpc_endpoint.tournament_dynamodb[0]', mode: 'managed', values: {id: 'vpce-owned', tags_all: tags}};
+  const lookup = {address: 'data.aws_dynamodb_table.tournament[0]', mode: 'data', values: {id: 'retained'}};
+  let applied = false;
+  const run = (binary, args) => {
+    if (binary === 'aws') {
+      const operation = args.slice(0, 2).join(' ');
+      const responses = {
+        'sts get-caller-identity': {Account: account, Arn: `arn:aws:iam::${account}:user/metronome-lab`},
+        'eks list-clusters': {clusters: []},
+        'ec2 describe-volumes': {Volumes: []},
+        'ec2 describe-addresses': {Addresses: []},
+        'ec2 describe-vpcs': {Vpcs: []},
+        'ec2 describe-nat-gateways': {NatGateways: []},
+      };
+      assert.ok(operation in responses, operation);
+      return JSON.stringify(responses[operation]);
+    }
+    assert.equal(args[0], '-chdir=infra/aws/lab');
+    if (args.includes('workspace')) return 'default';
+    if (args.includes('show') && args.at(-1) !== '-json') return JSON.stringify({resource_changes: [deletion(endpoint)]});
+    if (args.includes('show')) return JSON.stringify(applied ? {} : state([endpoint, lookup]));
+    if (args.includes('plan')) {
+      assert.ok(args.includes('-destroy'));
+      assert.ok(args.includes('-var=enable_archive_alb=false'));
+      assert.ok(args.includes('-var=enable_dynamodb_persistence=false'));
+      return '';
+    }
+    if (args.includes('apply')) {
+      assert.ok(args.at(-1).endsWith('destroy.tfplan'));
+      applied = true;
+      return '';
+    }
+    assert.fail(`Unexpected command ${args}`);
+  };
+  main(['destroy', `--confirm-account=${account}`, '--include-app-infrastructure'], run);
+  assert.equal(applied, true);
 });

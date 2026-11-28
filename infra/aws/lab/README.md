@@ -1,5 +1,11 @@
 # AWS EKS learning foundation
 
+The [retained AWS root](../retained/README.md) owns DynamoDB, report storage, ECR,
+and the GitHub publishing role. Enable `enable_dynamodb_persistence` here after
+the retained journal and report bucket are available. The lab looks them up
+and owns the EKS workload identities and VPC gateway endpoints. Use the same
+account, Region, and `tournament_table_name` in both roots.
+
 October 22 scope update: the active assignment is now the seven portal course
 labs, with a general knowledge audit on October 28. Separate EKS/application
 implementation is deferred. Preserve this configuration as reference; do not
@@ -42,30 +48,29 @@ provider remains locked to `6.68.0`. The AMI root-device mapping and compatible
 add-on defaults were verified using Singapore read-only APIs on October 19.
 Region validation rejects other Regions until their AZ/image pins are reviewed.
 
-Not included: application workloads, actual EBS data PVCs/EFS, CSI storage
-drivers, ALB/Gateway controller, Cognito, certificates/DNS, S3/CloudFront,
+The default foundation excludes application workloads, actual EBS data PVCs/EFS,
+CSI storage drivers, ALB/Gateway controller, Cognito, certificates/DNS, S3/CloudFront,
 Argo CD expansion, Rancher, autoscaling, or a CloudShell VPC environment.
 The empty EFS security group does not create a filesystem. No application
 NetworkPolicies exist yet; enabling the policy engine alone does not isolate Pods.
 
-## Local validation commands - safe to run now
+`enable_archive_alb` optionally prepares the controller Pod Identity and the
+internal archive ALB security groups. The AWS archive overlay and pinned Helm
+values are separate from the foundation state. See the
+[ALB and workload handoff](../../../k8s/aws/README.md).
+
+## Offline local validation
 
 Use PowerShell in the repository. Terraform is the sole local state owner;
 keep state and its backups out of Git. Never create a second independent state
 in CloudShell. The existing default VPC is read, not adopted for management.
 
-The provider uses the existing `metronome-terraform` credential-process profile,
-backed by `metronome-lab`. It checks the account ID before operating. Renew the
-user session when it expires; do not copy credential values into Terraform.
-
 ```powershell
-aws login --profile metronome-lab --region ap-southeast-1
-terraform -chdir=infra/aws/lab init -lockfile=readonly
+terraform -chdir=infra/aws/lab init -backend=false -lockfile=readonly -input=false
 terraform -chdir=infra/aws/lab fmt -check -recursive
 terraform -chdir=infra/aws/lab validate
 terraform -chdir=infra/aws/lab test
-node --test infra/aws/tools/foundation-guards.test.mjs
-terraform -chdir=infra/aws/lab plan
+node --test infra/aws/tools/foundation-guards.test.mjs infra/aws/tools/persistence-guards.test.mjs
 ```
 
 The ignored `lab.auto.tfvars` supplies `admin_ipv4_cidr = "YOUR.IP.ADDRESS/32"`.
@@ -73,7 +78,9 @@ Update it after moving networks if you need local Kubernetes API access. This
 is unrelated to Terraform's ability to call the public AWS management APIs.
 Do not use `0.0.0.0/0` for the API. AWS IAM and EKS access entries still apply.
 
-Combined read-only check, including identity/default-workspace checks:
+The live provider uses the `metronome-terraform` credential-process profile,
+backed by `metronome-lab`, and validates the account ID. After live access is
+approved, check the identity and default workspace and review the live plan:
 
 ```powershell
 node infra/aws/tools/aws-lab.mjs check
@@ -126,7 +133,7 @@ Packet-level DNS, allowed/denied NetworkPolicy connections, Pod Identity/CNI
 bootstrap, logs, AMI rollout behavior, and full lifecycle testing await AWS.
 Do not describe planning or mocked tests as live integration evidence.
 
-## Later single-command foundation teardown - destructive, not run yet
+## Teardown after an approved deployment
 
 Impact: terminates workers, deletes their root disks and cluster, removes lab
 networking/IAM, and deletes both log groups including their records. Export any
@@ -136,7 +143,7 @@ required logs first. This is intentional full teardown, not rollback.
 node infra/aws/tools/aws-lab.mjs destroy --confirm-account=206690614118
 ```
 
-The command verifies identity, default workspace, state addresses/ownership,
+The command verifies identity, default workspace, state addresses and ownership,
 live cluster/VPC identity, Kubernetes inventory, load balancers and network
 interfaces. It refuses PVs/PVCs, application workloads/namespaces, unknown
 resources and interfaces such as CloudShell ENIs. It then generates and checks
@@ -145,9 +152,26 @@ AWS leftovers, and preserves state. Failures stop the process; it never forces
 finalizers or deletes unreviewed storage. Its guards and orchestration have
 offline tests; the actual destructive operation has not been run.
 
-Delete a later CloudShell VPC environment through its owner before this command;
-it deliberately refuses to guess how to delete that environment. Extend and
-retest orchestration before adding controllers/storage or claiming one-command
-teardown of the **full application**. An empty state is not an account-wide
-orphan inventory. Existing default VPC, IAM user, local profiles, domain, local
-data, and shared AWS-managed service-linked roles remain outside this root.
+For an archive deployment, use the following order:
+
+1. Freeze deployments and finish any authorized tournament publication. Review
+   the two states and record the retained archive table, report bucket, and ECR
+   release digests. If the lab state contains retained resources from a legacy
+   configuration, stop for an explicit ownership review.
+2. Take public traffic off the edge and detach the CloudFront VPC origin.
+   Wait for CloudFront to finish releasing its VPC connections.
+3. Remove the Ingress and wait for its owning controller to delete the ALB and
+   target groups. Remove the archive workloads and namespace, then uninstall
+   the controller. Export needed logs and remove any CloudShell VPC environment
+   through its owner.
+4. After approval, run the guarded destroy with the application infrastructure
+   opt-in. It adds only reviewed gateway endpoints, workload IAM and Pod
+   Identity associations, and ALB prerequisites to the lab deletion scope.
+   The retained state, account identity, and hosted zone have separate owners.
+
+   ```powershell
+   node infra/aws/tools/aws-lab.mjs destroy --confirm-account=206690614118 --include-app-infrastructure
+   ```
+
+5. Check the retained state and verify the expected archive and image digests
+   are still present. Retained services can continue to incur storage charges.
