@@ -3,6 +3,7 @@
 // account confirmation are both supplied. No shell interpolation or default kubeconfig.
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync, rmSync} from 'node:fs';
+import {isIP} from 'node:net';
 import {tmpdir} from 'node:os';
 import {resolve, join, dirname} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
@@ -10,6 +11,15 @@ import {account, region, cluster, profile, guardIdentity, guardState, guardDestr
   guardKubernetes, guardInterfaces} from './foundation-guards.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const adminCidrFlag = '--admin-ipv4-cidr=';
+
+export function guardAdminCidr(cidr) {
+  if (typeof cidr !== 'string' || !cidr.endsWith('/32') || isIP(cidr.slice(0, -3)) !== 4) {
+    throw new Error('Supply your current public IPv4 address with a /32 prefix.');
+  }
+  return cidr;
+}
+
 export function execute(binary, args, options = {}) {
   const result = spawnSync(binary, args, {
     cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
@@ -17,9 +27,10 @@ export function execute(binary, args, options = {}) {
     ...options,
   });
   if (result.error || result.status !== 0) {
-    throw new Error(`${binary} failed: ${result.error?.message || result.stderr || result.stdout}`);
+    const detail = result.error?.message || result.stderr || result.stdout || `exit status ${result.status ?? result.signal}`;
+    throw new Error(`${binary} failed: ${detail}`);
   }
-  return result.stdout;
+  return result.stdout ?? '';
 }
 
 export function createCommands(run = execute) {
@@ -32,11 +43,11 @@ function kubernetesInventory(aws, run, directory) {
   const kubeconfig = join(directory, 'kubeconfig');
   run('aws', ['eks', 'update-kubeconfig', '--name', cluster, '--region', region,
     '--profile', profile, '--kubeconfig', kubeconfig, '--alias', cluster]);
-  const kubectl = (...args) => run('kubectl', ['--kubeconfig', kubeconfig,
+  const kubectl = (...args) => run(process.env.KUBECTL_BIN ?? 'kubectl', ['--kubeconfig', kubeconfig,
     '--context', cluster, '--request-timeout=30s', ...args]);
   const list = JSON.parse(kubectl('get',
     'namespaces,pv,pvc,deployments,statefulsets,daemonsets,replicasets,jobs,cronjobs,pods,services,ingresses',
-    '--all-namespaces', '-o', 'json'));
+    '--all-namespaces', '--show-managed-fields', '-o', 'json'));
   guardKubernetes(list.items);
   return kubectl;
 }
@@ -62,10 +73,13 @@ function checkVpc(aws, managed) {
 
 export function main(args = process.argv.slice(2), run = execute) {
   const [command, ...flags] = args;
-  if (!['check', 'verify', 'destroy'].includes(command)) throw new Error('Usage: node infra/aws/tools/aws-lab.mjs check|verify|destroy [--confirm-account=206690614118] [--include-app-infrastructure]');
+  if (!['check', 'verify', 'destroy'].includes(command)) throw new Error('Usage: node infra/aws/tools/aws-lab.mjs check|verify|destroy [--confirm-account=206690614118] [--include-app-infrastructure] [--admin-ipv4-cidr=<IPv4>/32]');
   const includeAppInfrastructure = flags.includes('--include-app-infrastructure');
+  const cidrFlags = flags.filter(f => f.startsWith(adminCidrFlag));
   if (flags.some(f => f !== `--confirm-account=${account}` &&
-    !(command === 'destroy' && f === '--include-app-infrastructure'))) throw new Error('Unknown argument.');
+    !(command === 'destroy' && (f === '--include-app-infrastructure' || f.startsWith(adminCidrFlag))))) throw new Error('Unknown argument.');
+  if (cidrFlags.length > 1) throw new Error('Supply the administrator CIDR once.');
+  const cidrInput = cidrFlags.map(f => `-var=admin_ipv4_cidr=${guardAdminCidr(f.slice(adminCidrFlag.length))}`);
   if (command === 'destroy' && !flags.includes(`--confirm-account=${account}`)) throw new Error('Destroy requires explicit --confirm-account=206690614118. This deletes the foundation and its logs.');
   const {tf, aws} = createCommands(run);
   guardIdentity(aws('sts', 'get-caller-identity'));
@@ -114,7 +128,7 @@ export function main(args = process.argv.slice(2), run = execute) {
     const appInputs = includeAppInfrastructure ? ['-var=enable_archive_alb=false',
       '-var=enable_dynamodb_persistence=false'] : [];
     process.stdout.write(tf('plan', '-destroy', '-input=false', '-lock-timeout=60s', '-no-color',
-      ...appInputs, `-out=${planPath}`));
+      ...appInputs, ...cidrInput, `-out=${planPath}`));
     const plan = JSON.parse(tf('show', '-json', planPath));
     guardDestroyPlan(plan, managed, includeAppInfrastructure);
     // Apply only the reviewed deletion-only plan, never an implicit fresh plan.

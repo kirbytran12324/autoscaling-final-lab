@@ -1,5 +1,22 @@
+variable "adopt_preview_flow_log_group" {
+  description = "Import the existing lab VPC flow log group during preview startup."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+locals {
+  vpc_flow_log_group_name = "/metronome/lab/vpc-flow"
+}
+
+import {
+  for_each = var.adopt_preview_flow_log_group ? toset([local.vpc_flow_log_group_name]) : toset([])
+  to       = aws_cloudwatch_log_group.vpc_flow
+  id       = each.value
+}
+
 resource "aws_cloudwatch_log_group" "vpc_flow" {
-  name              = "/metronome/lab/vpc-flow"
+  name              = local.vpc_flow_log_group_name
   retention_in_days = 7
 
   tags = {

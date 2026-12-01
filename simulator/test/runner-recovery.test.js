@@ -285,7 +285,7 @@ test('a fully completed group schedule has no missing work', async t => {
   assert.deepEqual(plan.missingGroupMatches, []);
 });
 
-test('completed and failed runs stop as terminal read-only history', async t => {
+test('incomplete completed evidence and failed history remain read-only', async t => {
   for (const status of ['completed', 'failed']) {
     await t.test(status, async t => {
       const identity = runIdentity({runId: `terminal-${status}`});
@@ -302,14 +302,19 @@ test('completed and failed runs stop as terminal read-only history', async t => 
       )]);
       const before = await readEvidence(initial.runDirectory);
 
-      const result = await planTournamentRun({
+      const planned = planTournamentRun({
         stateRoot: join(initial.runDirectory, '..', '..'),
         identity,
       });
 
-      assert.equal(result.terminal, true);
-      assert.equal(result.status, status);
-      assert.equal(Object.hasOwn(result, 'groupSchedule'), false);
+      if (status === 'completed') {
+        await assert.rejects(planned, /Required tournament artifact .* is missing/);
+      } else {
+        const result = await planned;
+        assert.equal(result.terminal, true);
+        assert.equal(result.status, 'failed');
+        assert.equal(Object.hasOwn(result, 'groupSchedule'), false);
+      }
       assert.deepEqual(await readEvidence(initial.runDirectory), before);
     });
   }

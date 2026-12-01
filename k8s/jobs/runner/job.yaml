@@ -13,6 +13,7 @@ spec:
         app: tournament-runner
     spec:
       restartPolicy: Never
+      terminationGracePeriodSeconds: 180
       automountServiceAccountToken: false
       securityContext:
           runAsNonRoot: true
@@ -23,13 +24,10 @@ spec:
             type: RuntimeDefault
       containers:
         - name: runner
-          image: metronome-simulator:phase5
+          image: metronome-simulator:phase10
           imagePullPolicy: IfNotPresent
-          command:
-            - npm
-          args:
-            - run
-            - runner
+          command: [node]
+          args: [src/runner-cli.js]
           env:
             - name: TOURNAMENT_RUN_ID
               value: "sample-32-001"
@@ -48,7 +46,7 @@ spec:
             - name: SIMULATOR_VERSION
               value: "pokemon-showdown@0.11.11"
             - name: SIMULATOR_IMAGE
-              value: "metronome-simulator:phase5"
+              value: "metronome-simulator:phase10"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

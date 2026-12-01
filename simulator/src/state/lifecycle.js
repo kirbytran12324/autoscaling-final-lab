@@ -106,6 +106,15 @@ async function initializeOrResumeRun(options) {
   const metadata = await readJsonFile(metadataPath, 'run metadata JSON');
   validateRunMetadata(metadata, options.identity);
 
+  if (metadata.status === 'completed') {
+    const {loadTournamentArtifacts} = require('../artifacts/loader');
+    const artifacts = await loadTournamentArtifacts({stateRoot: options.stateRoot, runId: options.identity.runId});
+    validateRunMetadata(artifacts.metadata, options.identity);
+    return {runDirectory, metadata: artifacts.metadata, checkpointHint: artifacts.checkpoint,
+      acceptedRecords: artifacts.results, completedMatches: new Map(artifacts.results.map(record => [record.matchId, record])),
+      roster: artifacts.roster, resumed: false, terminal: true};
+  }
+
   const roster = await readJsonFile(rosterPath, 'run roster JSON');
 
   if (roster !== undefined) {
@@ -130,8 +139,7 @@ async function initializeOrResumeRun(options) {
     );
   }
 
-  const terminal = metadata.status === 'completed' ||
-    metadata.status === 'failed';
+  const terminal = metadata.status === 'failed';
 
   return {
     runDirectory,

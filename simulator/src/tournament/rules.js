@@ -1,6 +1,10 @@
 'use strict';
 
+const RULES_VERSION = 'metronome-singles-v1';
 
+function validateSupportedRulesVersion(version) {
+  if (version !== RULES_VERSION) throw new TypeError(`RULES_VERSION must be ${RULES_VERSION}`);
+}
 
 const SAMPLE_GROUP_SIZES = Object.freeze([8, 8, 8, 8]);
 
@@ -30,6 +34,8 @@ const KNOCKOUT_SERIES_COUNTS = Object.freeze({
 });
 
 module.exports = {
+  RULES_VERSION,
+  validateSupportedRulesVersion,
   SAMPLE_GROUP_SIZES,
   FULL_GROUP_SIZES,
   SAMPLE_ADVANCERS_PER_GROUP,

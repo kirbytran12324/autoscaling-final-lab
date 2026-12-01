@@ -6,7 +6,7 @@ const {emitRunnerEvent} = require('./events');
 
 const {join} = require('node:path');
 const {appendJsonLine, atomicWriteJson, validateCheckpoint, validateRunMetadata} = require('../runner-state');
-const {validateBattleResult} = require('../simulator-client');
+const {isRetryableSimulatorFailure, validateBattleResult} = require('../simulator-client');
 const {buildNextKnockoutRound, evaluateKnockoutSeries, generateKnockoutSeriesGame, selectTournamentChampion} = require('../tournament');
 const {validateKnockoutExecutionPlan} = require('./knockout-validation');
 const {requireObject, resolveRunBattle} = require('./common');
@@ -133,7 +133,8 @@ async function executeKnockoutPlan(plan, options = {}) {
 
 
   function recordRequestFailure(request, cause) {
-    if (requestFailure === undefined && storageFailure === undefined) {
+    if (storageFailure === undefined && (requestFailure === undefined ||
+        (isRetryableSimulatorFailure(requestFailure.cause) && !isRetryableSimulatorFailure(cause)))) {
       requestFailure = {request: structuredClone(request), cause};
     }
     stopAssigning = true;
@@ -311,6 +312,11 @@ async function executeKnockoutPlan(plan, options = {}) {
   }
 
   if (requestFailure !== undefined) {
+    if (isRetryableSimulatorFailure(requestFailure.cause)) {
+      emitRunnerEvent(options, {type: 'battle-interrupted', stage: 'knockout', round: activeRound.round,
+        matchId: requestFailure.request.matchId, acceptedResultCount});
+      throw requestFailure.cause;
+    }
     const appendFailure = options.appendFailureJsonLine === undefined
       ? appendJsonLine
       : options.appendFailureJsonLine;

@@ -13,6 +13,7 @@ spec:
         app: tournament-runner
     spec:
       restartPolicy: Never
+      terminationGracePeriodSeconds: 180
       automountServiceAccountToken: false
       securityContext:
           runAsNonRoot: true
@@ -25,11 +26,8 @@ spec:
         - name: runner
           image: metronome-simulator:phase10
           imagePullPolicy: IfNotPresent
-          command:
-            - npm
-          args:
-            - run
-            - runner
+          command: [node]
+          args: [src/runner-cli.js]
           env:
             - name: TOURNAMENT_RUN_ID
               value: "full-1025-002"

@@ -166,7 +166,7 @@ Run the simulator suite:
 
 ```sh
 cd simulator
-npm ci
+npm ci --omit=optional --ignore-scripts
 npm test
 cd ..
 ```
@@ -570,6 +570,9 @@ seeds and are operational comparisons, not a controlled benchmark.
 The PVC uses `ReadWriteOnce`, which is a single-node attachment mode rather
 than a single-Pod writer guarantee. Writer exclusivity comes from operating one
 singleton runner Job at a time; the runner has no multi-writer coordination.
+The local runner manifests use the same `phase10` simulator image built above.
+Kubernetes gives the Node runner up to 180 seconds to drain on termination.
+Wait for the previous Pod to exit before replacing a runner for the same run ID.
 
 Export a newly completed PVC run with the committed helper:
 

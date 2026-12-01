@@ -1,4 +1,4 @@
-import {readFile, writeFile, mkdir, cp} from 'node:fs/promises';
+import {readFile, writeFile, mkdir, cp, rm} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
@@ -65,8 +65,15 @@ await writeFile(path.join(output, 'battle-data.js'), `window.exports=window;Obje
 for (const name of ['pokedex-mini.js', 'pokedex-mini-bw.js']) {
   await cp(path.join(source, 'snapshots', name), path.join(output, name));
 }
-for (const name of ['jquery-1.11.0.min.js', 'html-sanitizer-minified.js']) {
-  await cp(path.join(source, 'play.pokemonshowdown.com/js/lib', name), path.join(output, name));
+const jquery = path.join(root, 'node_modules/jquery');
+await cp(path.join(jquery, 'dist/jquery.min.js'), path.join(output, 'jquery.min.js'));
+await cp(path.join(jquery, 'dist/jquery.min.map'), path.join(output, 'jquery.min.map'));
+await cp(path.join(jquery, 'LICENSE.txt'), path.join(output, 'jquery-LICENSE.txt'));
+await cp(path.join(source, 'play.pokemonshowdown.com/js/lib/html-sanitizer-minified.js'),
+  path.join(output, 'html-sanitizer-minified.js'));
+// Clear the two legacy outputs from builds made before jQuery moved to the lockfile.
+for (const name of ['jquery-1.11.0.min.js', 'source/play.pokemonshowdown.com/js/lib/jquery-1.11.0.min.js']) {
+  await rm(path.join(output, name), {force: true});
 }
 await mkdir(path.join(output, 'style'), {recursive: true});
 for (const name of ['battle.css', 'battle-log.css', 'replay.css', 'utilichart.css']) {

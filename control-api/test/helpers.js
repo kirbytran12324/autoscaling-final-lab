@@ -1,7 +1,7 @@
 'use strict';
 const {ControlError} = require('../src/errors');
 
-const config = {namespace: 'lab', image: 'runner:test', stateClaim: 'active', archiveClaim: 'archive',
+const config = {namespace: 'lab', image: `runner@sha256:${'a'.repeat(64)}`, stateClaim: 'active', archiveClaim: 'archive',
   secretName: 'runner-status', simulatorUrl: 'http://simulator', rulesVersion: 'rules-v1',
   simulatorVersion: 'pokemon-showdown@0.11.11', statusPort: 3003,
   statusUrl: 'http://runner-status:3003', statusToken: 's'.repeat(32), maxConcurrency: 16};
@@ -25,8 +25,8 @@ class FakeKube {
     return structuredClone(object);
   }
   async replace(kind, name, body) {
-    const previous = await this.get(kind, name);
-    if (previous.metadata.resourceVersion !== body.metadata.resourceVersion) throw new ControlError(409, 'KUBE_CONFLICT', 'Version conflict');
+    const previous = this.objects.get(this.key(kind, name));
+    if (previous?.metadata.resourceVersion !== body.metadata.resourceVersion) throw new ControlError(409, 'KUBE_CONFLICT', 'Version conflict');
     const object = structuredClone(body);
     object.metadata.resourceVersion = String(++this.serial);
     this.objects.set(this.key(kind, name), object);
@@ -34,11 +34,11 @@ class FakeKube {
   }
   async patch(kind, name, patch) {
     const previous = await this.get(kind, name);
-    if (patch.metadata?.resourceVersion !== previous.metadata.resourceVersion) throw new ControlError(409, 'KUBE_CONFLICT', 'Version conflict');
+    if (patch.metadata?.resourceVersion !== previous?.metadata.resourceVersion) throw new ControlError(409, 'KUBE_CONFLICT', 'Version conflict');
     return this.replace(kind, name, {...previous, spec: {...previous.spec, ...patch.spec}});
   }
   async delete(kind, name, metadata) {
-    const old = await this.get(kind, name);
+    const old = this.objects.get(this.key(kind, name));
     if (!old) return;
     if (old.metadata.uid !== metadata.uid || old.metadata.resourceVersion !== metadata.resourceVersion) throw new ControlError(409, 'KUBE_CONFLICT', 'Version conflict');
     this.objects.delete(this.key(kind, name)); this.calls.push(['delete', this.key(kind, name)]);

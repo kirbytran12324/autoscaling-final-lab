@@ -6,7 +6,7 @@ const {emitRunnerEvent} = require('./events');
 
 const {join} = require('node:path');
 const {appendJsonLine, atomicWriteJson, validateCheckpoint, validateRunMetadata} = require('../runner-state');
-const {validateBattleResult} = require('../simulator-client');
+const {isRetryableSimulatorFailure, validateBattleResult} = require('../simulator-client');
 const {validateExecutionPlan} = require('./group-validation');
 const {PROVISIONAL_CADENCE} = require('./constants');
 const {requireObject, resolveRunBattle} = require('./common');
@@ -107,7 +107,8 @@ async function executeGroupStagePlan(plan, options = {}) {
   }
 
   function recordRequestFailure(match, cause) {
-    if (requestFailure === undefined && storageFailure === undefined) {
+    if (storageFailure === undefined && (requestFailure === undefined ||
+        (isRetryableSimulatorFailure(requestFailure.cause) && !isRetryableSimulatorFailure(cause)))) {
       requestFailure = {request: structuredClone(match), cause};
     }
     stopAssigning = true;
@@ -265,6 +266,11 @@ async function executeGroupStagePlan(plan, options = {}) {
   }
 
   if (requestFailure !== undefined) {
+    if (isRetryableSimulatorFailure(requestFailure.cause)) {
+      emitRunnerEvent(options, {type: 'battle-interrupted', stage: 'groups', matchId: requestFailure.request.matchId,
+        acceptedResultCount});
+      throw requestFailure.cause;
+    }
     const appendFailure = options.appendFailureJsonLine === undefined
       ? appendJsonLine
       : options.appendFailureJsonLine;

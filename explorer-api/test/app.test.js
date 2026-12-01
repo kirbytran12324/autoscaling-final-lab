@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
+const {mkdir, writeFile} = require('node:fs/promises');
+const {join} = require('node:path');
 
 const {createApp, MAX_PAGE_SIZE} = require('../src/app');
 const {FilesystemArtifactStore} = require('../src/artifact-store');
@@ -16,7 +18,7 @@ async function withApi(t) {
     logger: {error: (...args) => logs.push(args)},
   });
   t.after(() => removeFixtureRoot(root));
-  return {request: (path, method = 'GET') => invoke(app, path, method), logs};
+  return {request: (path, method = 'GET') => invoke(app, path, method), logs, root};
 }
 
 async function invoke(app, url, method = 'GET') {
@@ -81,6 +83,24 @@ test('API exposes run detail, standings, bracket, matches and match detail', asy
   );
   assert.equal(detailResponse.status, 200);
   assert.equal(detailResponse.json().match.matchId, page.items[0].matchId);
+});
+
+test('catalog picks the newest candidates first and advances through invalid evidence', async t => {
+  const {request, root} = await withApi(t);
+  const invalid = join(root, 'runs', 'zzz-newest');
+  await mkdir(invalid);
+  await writeFile(join(invalid, 'run-metadata.json'), JSON.stringify({runId: 'zzz-newest', status: 'completed',
+    completedAt: '2026-11-30T00:00:00Z'}));
+
+  const first = (await request('/api/runs?limit=1')).json();
+  assert.deepEqual(first.runs, []);
+  assert.ok(first.nextCursor);
+  const second = (await request(`/api/runs?limit=1&cursor=${first.nextCursor}`)).json();
+  assert.deepEqual(second.runs.map(run => run.runId), [FIXTURE_RUN_ID]);
+  assert.equal(second.nextCursor, null);
+  for (const query of ['limit=101', 'cursor=malformed', 'unsupported=true']) {
+    assert.equal((await request(`/api/runs?${query}`)).status, 400);
+  }
 });
 
 test('API serves the offline report as an attachment', async t => {

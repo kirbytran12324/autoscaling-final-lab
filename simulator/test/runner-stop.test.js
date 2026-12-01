@@ -10,6 +10,7 @@ const {transitionedTournament, responseForRequest} = require('../test-support/ru
 const {runCli} = require('../src/runner-cli');
 const {runTournament} = require('../src/runner');
 const {readJsonLines} = require('../src/runner-state');
+const {RULES_VERSION} = require('../src/tournament/rules');
 
 test('group graceful stop drains accepted writes, leaves running metadata, and replan skips accepted battles', async t => {
   const stateRoot = await createStateRoot(t), identity = runIdentity({runnerConcurrency: 1});
@@ -44,7 +45,7 @@ test('CLI SIGTERM asks orchestration to stop, cleans listeners, and returns inte
   const signals = new EventEmitter();
   const env = {TOURNAMENT_RUN_ID: 'sample', TOURNAMENT_MODE: 'sample', TOURNAMENT_SEED: 'seed',
     TOURNAMENT_STATE_ROOT: '/state', SIMULATOR_BASE_URL: 'http://simulator', RUNNER_CONCURRENCY: '2',
-    RULES_VERSION: 'rules', SIMULATOR_VERSION: 'version', SIMULATOR_IMAGE: 'image'};
+    RULES_VERSION, SIMULATOR_VERSION: 'version', SIMULATOR_IMAGE: 'image'};
   const code = await runCli({env, args: [], signalSource: signals, stdout: () => {}, stderr: () => {},
     createSimulatorClientImpl: () => ({}), runTournamentImpl: async options => {
       assert.equal(options.shouldStop(), false); signals.emit('SIGTERM');
@@ -55,7 +56,7 @@ test('CLI SIGTERM asks orchestration to stop, cleans listeners, and returns inte
 
 test('group and knockout interruption resume to exactly the same accepted results as uninterrupted execution', async t => {
   const resumedRoot = await createStateRoot(t), baselineRoot = await createStateRoot(t);
-  const identity = runIdentity({runnerConcurrency: 1});
+  const identity = runIdentity({runnerConcurrency: 1, rulesVersion: RULES_VERSION});
   const client = {runBattle: async request => acceptedRecord(request, identity)};
   let stopping = false;
   const first = await runTournament({stateRoot: resumedRoot, identity, simulatorClient: client,

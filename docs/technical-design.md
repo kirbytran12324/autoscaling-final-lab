@@ -228,9 +228,9 @@ the current game and the next game uses its next game ID and derived seed.
 
 - After 100 completed turns, force a tie before accepting choices for a further turn.
 - A natural Showdown tie is also a draw.
-- An application timeout, stream exception, invalid response, or HTTP failure is an operational error rather than a draw. Retry the same `matchId` and seed up to three times with exponential backoff, then fail the tournament.
+- The client retries an HTTP or transport failure with the same `matchId` and seed up to three times with bounded backoff. Exhausted transient failures drain successful in-flight work and leave the run resumable with exit code 75.
 - Successful records in `results.jsonl` retain their complete request identity and deterministic output fields. Do not write a redundant sampled-success input file.
-- After a request exhausts the existing retry policy, append a reproduction-oriented record to non-authoritative `failures.jsonl` before marking the run failed when storage permits. It contains run, match, stage and round context, the request input, timestamp, and normalized error/status details. It is never accepted as tournament progress.
+- After a terminal request failure exhausts retries, append a diagnostic record to `failures.jsonl` before marking the run failed when storage permits. The record includes the run, match, stage, round, request, timestamp, and normalized error details.
 
 ### Full group stage
 
@@ -322,6 +322,7 @@ The API uses camelCase field names. The intended final battle response contains:
 - `seed`;
 - `simulatorVersion`;
 - `protocolHash`;
+- `spectatorLogHashVersion` and `spectatorLogHash`;
 - `servedBy`; and
 - `durationMs`.
 
@@ -332,7 +333,7 @@ The runner owns tournament execution state and writes these machine-readable art
 - `run-metadata.json`: seed, rule version, dependency and image versions, timestamps, and completion state;
 - `roster.json`: immutable run identity, normalized roster seed, and the exact final entrant order used after selection and deterministic shuffle;
 - `results.jsonl`: one immutable record per accepted simulation;
-- `failures.jsonl`: optional append-only diagnostics for requests that exhausted all retries; never authoritative for completion or progress;
+- `failures.jsonl`: optional append-only diagnostics for terminal request failures;
 - `checkpoint.json`: atomically replaced progress hint whose final `complete`
   state is required by report validation but never overrides `results.jsonl`;
 - `standings.json`: atomically replaced provisional or final group scores and
@@ -422,9 +423,7 @@ muted. There is no dedicated replay page.
 For a selected `matchId`, the API loads validated completed tournament artifacts
 and requests regeneration from the existing internal simulator. The same fixed
 teams, seed, choices, rule version, engine version, and 100-turn cap are used.
-Every deterministic result field, including the original normalized raw
-`protocolHash`, must match before a separate public spectator log is displayed.
-`results.jsonl` remains authoritative; a mismatch blocks playback with HTTP 409.
+The explorer compares the deterministic result fields, including the original normalized raw `protocolHash`. If the record has a version 1 spectator digest, it also hashes the returned transcript and checks it against `results.jsonl`. A mismatch blocks playback with HTTP 409.
 
 Successful verified logs are cached in API memory for five minutes with bounded
 size and concurrent regeneration. Player scripts, styles, supporting data,

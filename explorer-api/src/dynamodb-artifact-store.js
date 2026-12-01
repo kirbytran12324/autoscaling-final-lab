@@ -6,9 +6,15 @@ const {ArtifactStoreError} = require('./errors');
 const {validateRunId} = require('./store/contracts');
 const {buildMatchContext} = require('./store/context');
 const {toSummary, toRunDetail} = require('./store/projections');
+const {SummaryCache} = require('./store/summary-cache');
+const {decodeCatalogCursor, encodeCatalogCursor} = require('./store/cursors');
+const {orderSummaries} = require('./store/catalog');
 const standings = require('./store/standings');
 const matches = require('./store/matches');
 const {verifyObject} = require('../../simulator/src/dynamodb/local-objects');
+
+const backend = 'dynamodb';
+const publicationKey = ({completedAt, runId}) => `${completedAt || ''}#${runId}`;
 
 function storageError(error) {
   if (error instanceof ArtifactStoreError) return error;
@@ -23,7 +29,7 @@ function storageError(error) {
 }
 
 class DynamoArtifactStore {
-  constructor({journal, objectStore} = {}) {
+  constructor({journal, objectStore, now = Date.now} = {}) {
     if (!journal || !['readPublication', 'readPublishedRun', 'listPublications'].every(
       name => typeof journal[name] === 'function')) {
       throw new TypeError('A publication-capable tournament journal is required');
@@ -33,7 +39,7 @@ class DynamoArtifactStore {
     this.cachedRun = null;
     this.pendingLoads = new Map();
     this.loadTail = Promise.resolve();
-    this.summaryCache = new Map();
+    this.summaryCache = new SummaryCache(256, 30000, now);
   }
 
   async _manifest(runId) {
@@ -49,7 +55,12 @@ class DynamoArtifactStore {
   }
 
   async loadCompletedRun(runId) {
-    const manifest = await this._manifest(runId);
+    let manifest;
+    try { manifest = await this._manifest(runId); }
+    catch (error) {
+      if (error.status === 404 || error.status === 422) this.summaryCache.delete(runId);
+      throw error;
+    }
     const signature = JSON.stringify(manifest);
     if (this.cachedRun?.runId === runId && this.cachedRun.signature === signature) {
       return this.cachedRun.artifacts;
@@ -92,43 +103,70 @@ class DynamoArtifactStore {
     finally { if (this.pendingLoads.get(key) === promise) this.pendingLoads.delete(key); }
   }
 
-  async listRuns() {
+  async _publicationPage(after, limit) {
+    if (typeof this.journal.listPublicationPage === 'function') return this.journal.listPublicationPage({after, limit});
+    // Compatibility with injected adapters that expose only full discovery.
+    const candidates = (await this.journal.listPublications()).map(row => [publicationKey(row), row])
+      .filter(([key]) => after == null || key < after)
+      .sort(([left], [right]) => left < right ? 1 : left > right ? -1 : 0).slice(0, limit + 1);
+    const hasNext = candidates.length > limit;
+    if (hasNext) candidates.pop();
+    return {publications: candidates.map(([, row]) => row), nextKey: hasNext ? candidates.at(-1)[0] : null};
+  }
+
+  async _publicationSummary(publication) {
+    const {runId} = publication;
+    const signature = JSON.stringify(publication);
+    const cached = this.summaryCache.get(runId);
+    if (cached?.signature === signature) return cached.invalid ? null : cached.summary;
+
+    let summary;
+    if (typeof this.journal.readPublishedSummary === 'function') {
+      const loaded = await this.journal.readPublishedSummary({runId});
+      if (isDeepStrictEqual(loaded?.manifest, publication)) summary = toSummary(loaded.artifacts);
+    } else {
+      const loaded = await this.loadCompletedRun(runId);
+      if (isDeepStrictEqual(loaded.publicationManifest, publication)) summary = toSummary(loaded);
+    }
+    if (!summary) throw new ArtifactStoreError(422, 'INVALID_RUN', 'Tournament publication catalog conflicts with its run.');
+
+    // A concurrent detail validation can reject match rows omitted by the
+    // summary. Preserve that result for this manifest's current cache window.
+    const latest = this.summaryCache.get(runId);
+    if (latest?.signature === signature && latest.invalid) return null;
+    this.summaryCache.set(runId, {signature, summary});
+    return summary;
+  }
+
+  async listRunPage({cursor, limit}) {
+    const after = decodeCatalogCursor(cursor, backend, key => typeof key === 'string' && key.length > 0 && Buffer.byteLength(key) <= 1024);
     let publications;
-    try { publications = await this.journal.listPublications(); }
+    let nextKey;
+    try { ({publications, nextKey} = await this._publicationPage(after, limit)); }
     catch (error) { throw storageError(error); }
-    const summaries = [];
+    const runs = [];
     for (const publication of publications) {
       try {
-        const manifest = await this._manifest(publication.runId);
-        if (!isDeepStrictEqual(publication, manifest)) {
-          throw new ArtifactStoreError(422, 'INVALID_RUN', 'Tournament publication catalog conflicts with its run.');
-        }
-        const signature = JSON.stringify(manifest);
-        const cached = this.summaryCache.get(publication.runId);
-        if (cached?.signature === signature) {
-          if (!cached.invalid) summaries.push(cached.summary);
-        } else if (typeof this.journal.readPublishedSummary === 'function') {
-          let loaded;
-          try { loaded = await this.journal.readPublishedSummary({runId: publication.runId}); }
-          catch (error) { throw storageError(error); }
-          if (!isDeepStrictEqual(loaded?.manifest, manifest)) {
-            throw new ArtifactStoreError(422, 'INVALID_RUN', 'Tournament run publication changed during validation.');
-          }
-          // Detail validation also inspects match rows, which the keyed summary omits.
-          const latest = this.summaryCache.get(publication.runId);
-          if (latest?.signature === signature && latest.invalid) continue;
-          const summary = toSummary(loaded.artifacts);
-          this.summaryCache.set(publication.runId, {signature, summary});
-          summaries.push(summary);
-        } else {
-          summaries.push(toSummary(await this.loadCompletedRun(publication.runId)));
-        }
+        const summary = await this._publicationSummary(publication);
+        if (summary) runs.push(summary);
       } catch (error) {
-        if (!(error instanceof ArtifactStoreError) || error.status >= 500) throw error;
+        const safe = storageError(error);
+        if (safe.status >= 500) throw safe;
+        this.summaryCache.set(publication.runId, {signature: JSON.stringify(publication), invalid: true});
       }
     }
-    return summaries.sort((left, right) => right.completedAt.localeCompare(left.completedAt) ||
-      left.runId.localeCompare(right.runId));
+    return {runs: runs.sort(orderSummaries), nextCursor: nextKey == null ? null : encodeCatalogCursor(backend, nextKey)};
+  }
+
+  async listRuns() {
+    const runs = [];
+    let cursor;
+    do {
+      const page = await this.listRunPage({cursor, limit: 100});
+      runs.push(...page.runs);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return runs.sort(orderSummaries);
   }
 
   async getRun(runId) { return toRunDetail(await this.loadCompletedRun(runId)); }

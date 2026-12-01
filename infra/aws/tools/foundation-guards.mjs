@@ -42,7 +42,7 @@ const appInfrastructureAddresses = new Set([
   'aws_vpc_security_group_egress_rule.archive_alb_to_web[0]',
   'aws_vpc_security_group_ingress_rule.web_from_archive_alb[0]',
 ]);
-const allowed = (address, includeAppInfrastructure) => allowedAddresses.has(address) ||
+export const isAllowedLabAddress = (address, includeAppInfrastructure) => allowedAddresses.has(address) ||
   (includeAppInfrastructure && appInfrastructureAddresses.has(address));
 export const resources = module => [
   ...(module?.resources ?? []), ...(module?.child_modules ?? []).flatMap(resources),
@@ -58,7 +58,7 @@ export function guardIdentity(identity) {
 export function guardState(state, includeAppInfrastructure = false) {
   const managed = resources(state.values?.root_module).filter(r => r.mode === 'managed');
   for (const r of managed) {
-    if (!allowed(r.address, includeAppInfrastructure)) reject(`Unreviewed state resource: ${r.address}`);
+    if (!isAllowedLabAddress(r.address, includeAppInfrastructure)) reject(`Unreviewed state resource: ${r.address}`);
     if (r.values?.region && r.values.region !== region) reject(`Unexpected Region: ${r.address}`);
     if (r.values?.arn?.startsWith('arn:aws:')) {
       const owner = r.values.arn.split(':')[4];
@@ -82,7 +82,7 @@ export function guardDestroyPlan(plan, stateResources, includeAppInfrastructure 
     if (change.mode === 'data') continue;
     const actions = change.change.actions;
     if (actions.length === 1 && actions[0] === 'no-op') continue;
-    if (!allowed(change.address, includeAppInfrastructure) || !current.has(change.address) ||
+    if (!isAllowedLabAddress(change.address, includeAppInfrastructure) || !current.has(change.address) ||
         actions.length !== 1 || actions[0] !== 'delete') {
       reject(`Unexpected destroy action: ${change.address}: ${actions.join(',')}`);
     }
@@ -99,7 +99,20 @@ export function guardKubernetes(items) {
     const name = m.name ?? '';
     let safe = false;
     if (kind === 'Namespace') safe = systemNamespaces.has(name);
-    if (kind === 'Service') safe = (ns === 'default' && name === 'kubernetes') || (ns === 'kube-system' && name === 'kube-dns');
+    if (kind === 'Service') {
+      safe = (ns === 'default' && name === 'kubernetes') || (ns === 'kube-system' && name === 'kube-dns');
+      if (ns === 'kube-system' && name === 'eks-extension-metrics-api') {
+        const {spec} = item;
+        const port = spec?.ports?.[0];
+        // EKS installs this selectorless control-plane metrics service.
+        safe = m.managedFields?.length === 1 && m.managedFields[0].manager === 'eks-internal' &&
+          m.managedFields[0].operation === 'Apply' && spec?.type === 'ClusterIP' &&
+          !spec.selector && !spec.externalIPs?.length && !spec.externalName && !spec.loadBalancerClass &&
+          !item.status?.loadBalancer?.ingress?.length && spec.ports?.length === 1 &&
+          port.name === 'metrics-api' && port.protocol === 'TCP' && port.port === 443 &&
+          port.targetPort === 10443 && !port.nodePort;
+      }
+    }
     if (kind === 'Deployment') safe = ns === 'kube-system' && name === 'coredns';
     if (kind === 'DaemonSet') safe = ns === 'kube-system' && ['aws-node', 'kube-proxy', 'eks-pod-identity-agent'].includes(name);
     if (kind === 'ReplicaSet') safe = ns === 'kube-system' && m.ownerReferences?.some(o => o.kind === 'Deployment' && o.name === 'coredns');

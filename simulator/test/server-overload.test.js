@@ -17,6 +17,13 @@ test('battle and replay share capacity while health and rejection remain availab
   const server = createServer({maxConcurrentBattles: 1, maxQueuedBattles: 1,
     simulateBattleImpl: simulate,
     simulateReplayImpl: async input => ({result: await simulate(input), log: '|tie|\n'})});
+  let replayBodies = 0;
+  let replayResponsesClosed = 0;
+  server.on('request', (request, response) => {
+    if (request.url !== '/v1/battles/replay') return;
+    request.once('end', () => setImmediate(() => { replayBodies++; }));
+    response.once('close', () => setImmediate(() => { replayResponsesClosed++; }));
+  });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => {
     for (const finish of gates.values()) finish();
@@ -38,18 +45,19 @@ test('battle and replay share capacity while health and rejection remain availab
   await until(() => gates.has('first'));
   const controller = new AbortController();
   const cancelled = post('cancelled', 'battles/replay', controller.signal).catch(error => error);
-  await until(async () => (await fetch(`${base}/health/ready`)).status === 503);
+  await until(() => replayBodies === 1);
   assert.deepEqual(started, ['first']);
   const busy = await post('excess');
   assert.equal(busy.status, 503);
   assert.equal(busy.headers.get('retry-after'), '1');
   assert.equal((await busy.json()).error.code, 'SIMULATOR_BUSY');
   assert.equal((await fetch(`${base}/health/live`)).status, 200);
+  assert.equal((await fetch(`${base}/health/ready`)).status, 200);
   controller.abort();
   assert.equal((await cancelled).name, 'AbortError');
-  await until(async () => (await fetch(`${base}/health/ready`)).status === 200);
+  await until(() => replayResponsesClosed === 1);
   const replay = post('replay', 'battles/replay');
-  await until(async () => (await fetch(`${base}/health/ready`)).status === 503);
+  await until(() => replayBodies === 2);
   gates.get('first')();
   assert.equal((await first).status, 200);
   await until(() => gates.has('replay'));

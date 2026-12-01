@@ -5,6 +5,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {ReplayService, createReplayClient, MAX_LOG_BYTES} = require('../src/replays');
 const {ApiError} = require('../src/errors');
 const {DETERMINISTIC_RESULT_FIELDS} = require('../../simulator/src/deterministic-result');
+const {hashSpectatorLog, SPECTATOR_LOG_HASH_VERSION} = require('../../simulator/src/replay-integrity');
 const {FilesystemArtifactStore} = require('../src/artifact-store');
 const {createFixtureRoot, removeFixtureRoot, FIXTURE_RUN_ID} = require('./helpers');
 const {createApp} = require('../src/app');
@@ -31,6 +32,7 @@ test('cache reuses verified data, expires, and invalidates changed canonical rec
   const {service, calls, change} = setup({now: () => time});
   const first = await service.getReplay('run', original.matchId);
   assert.equal(first.replay.verified, true);
+  assert.equal(first.replay.verification, 'deterministic-result');
   assert.deepEqual(await service.getReplay('run', original.matchId), first);
   assert.equal(calls(), 1);
   time = 300001;
@@ -39,6 +41,21 @@ test('cache reuses verified data, expires, and invalidates changed canonical rec
   change({turns: 5});
   await service.getReplay('run', original.matchId);
   assert.equal(calls(), 3);
+});
+
+test('a recorded digest verifies the displayed transcript separately from simulator fields', async () => {
+  const result = {...original, spectatorLogHash: hashSpectatorLog(log),
+    spectatorLogHashVersion: SPECTATOR_LOG_HASH_VERSION};
+  let returnedLog = log.replace('|turn|4', '|turn|3');
+  const {service, change} = setup({generate: async () => ({result, log: returnedLog})});
+  change(result);
+  await assert.rejects(service.getReplay('run', original.matchId), {code: 'REPLAY_MISMATCH'});
+  assert.equal(service.cache.size, 0);
+  returnedLog = log;
+  const {replay} = await service.getReplay('run', original.matchId);
+  assert.equal(replay.verification, 'spectator-log-digest');
+  change({spectatorLogHash: hashSpectatorLog(`${log}|message|changed\n`)});
+  await assert.rejects(service.getReplay('run', original.matchId), {code: 'REPLAY_MISMATCH'});
 });
 
 test('cache evicts by entry count and byte budget', async () => {

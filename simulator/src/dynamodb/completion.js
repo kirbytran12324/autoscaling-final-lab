@@ -74,6 +74,17 @@ function publicationManifest(item, runId) {
   return manifest;
 }
 
+// Invalid catalog candidates stay invisible and remain stored for diagnosis.
+function catalogManifest(item) {
+  try {
+    if (item.pk !== 'PUBLICATIONS' || item.schemaVersion !== 1 || typeof item.payload !== 'string') return null;
+    const manifest = JSON.parse(item.payload);
+    validateRunId(manifest?.runId);
+    if (item.sk !== `${manifest.completedAt}#${manifest.runId}`) return null;
+    return publicationManifest(payloadItem(manifest.runId, 'PUBLICATION', manifest), manifest.runId);
+  } catch { return null; }
+}
+
 function readCompletionManifest(item, identity, control) {
   const manifest = parsePayload(item, identity.runId, 'COMPLETION');
   const expectedIdentity = Object.fromEntries(RUN_IDENTITY_FIELDS.map(field => [field, identity[field]]));
@@ -491,6 +502,33 @@ const completionMethods = {
     }
   },
 
+  async listPublicationPage({after, limit}) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new TypeError('Invalid publication page limit');
+    const pageLimit = Math.min(limit, this.pageSize);
+    const output = await this.client.send(new QueryCommand({TableName: this.tableName,
+      KeyConditionExpression: 'pk = :pk', ExpressionAttributeValues: {':pk': 'PUBLICATIONS'},
+      ConsistentRead: true, ScanIndexForward: false, Limit: pageLimit,
+      ...(after != null ? {ExclusiveStartKey: {pk: 'PUBLICATIONS', sk: after}} : {})}));
+    if (!Array.isArray(output.Items) || output.Items.length > pageLimit) {
+      throw journalError('CORRUPT_EVIDENCE', 'Invalid publication query page');
+    }
+    let bytes = 0;
+    const publications = [];
+    for (const item of output.Items) {
+      bytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
+      if (bytes > this.maxReadBytes) throw journalError('JOURNAL_CAPACITY_EXCEEDED', 'Publication page exceeds configured read bound');
+      const manifest = catalogManifest(item);
+      if (manifest) publications.push(manifest);
+    }
+    const key = output.LastEvaluatedKey;
+    if (!key || Object.keys(key).length === 0) return {publications, nextKey: null};
+    if (key.pk !== 'PUBLICATIONS' || typeof key.sk !== 'string' || !key.sk.length ||
+        Buffer.byteLength(key.sk) > 1024 || (after != null && Buffer.compare(Buffer.from(key.sk), Buffer.from(after)) >= 0)) {
+      throw journalError('CORRUPT_EVIDENCE', 'Invalid publication catalog continuation');
+    }
+    return {publications, nextKey: key.sk};
+  },
+
   async listPublications() {
     const manifests = [];
     let continuation;
@@ -505,16 +543,8 @@ const completionMethods = {
       for (const item of output.Items) {
         bytes += Buffer.byteLength(JSON.stringify(item), 'utf8');
         if (bytes > this.maxReadBytes) throw journalError('JOURNAL_CAPACITY_EXCEEDED', 'Publication catalog exceeds configured read bound');
-        // Discovery treats individual invalid candidates as invisible, matching
-        // filesystem archive discovery. Transport and whole-page bounds remain
-        // failures; bad rows are preserved for diagnosis rather than repaired.
-        try {
-          if (item.pk !== 'PUBLICATIONS' || item.schemaVersion !== 1 || typeof item.payload !== 'string') continue;
-          const manifest = JSON.parse(item.payload);
-          validateRunId(manifest?.runId);
-          if (item.sk !== `${manifest.completedAt}#${manifest.runId}`) continue;
-          manifests.push(publicationManifest(payloadItem(manifest.runId, 'PUBLICATION', manifest), manifest.runId));
-        } catch { continue; }
+        const manifest = catalogManifest(item);
+        if (manifest) manifests.push(manifest);
       }
       continuation = output.LastEvaluatedKey;
       if (continuation && Object.keys(continuation).length === 0) continuation = undefined;

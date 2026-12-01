@@ -2,6 +2,8 @@
 const {readAuthConfig} = require('./auth');
 const {ControlError} = require('./errors');
 const NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+const IMAGE = /^[a-zA-Z0-9][a-zA-Z0-9./:_-]*$/;
+const DIGEST_IMAGE = /^([a-zA-Z0-9][a-zA-Z0-9./:_-]*)@sha256:[a-f0-9]{64}$/;
 
 function validateInput(body, maximum = 16) {
   if (!body || Array.isArray(body) || typeof body !== 'object' ||
@@ -68,7 +70,16 @@ function readConfig(env = process.env) {
   if (config.statusToken.length < 32 || config.auth.token === config.statusToken) {
     throw new Error('Use two distinct tokens, each at least 32 characters long');
   }
-  if (!/^[a-zA-Z0-9./:_@-]+$/.test(config.image)) throw new Error('RUNNER_IMAGE is invalid');
+  const allowMutable = env.CONTROL_ALLOW_MUTABLE_RUNNER_IMAGE;
+  if (allowMutable !== undefined && !['true', 'false'].includes(allowMutable)) {
+    throw new Error('CONTROL_ALLOW_MUTABLE_RUNNER_IMAGE must be true or false');
+  }
+  if (allowMutable === 'true' && (config.auth.mode !== 'bearer' || storageBackend !== 'filesystem')) {
+    throw new Error('Mutable runner images are limited to local bearer-mode filesystem controls');
+  }
+  if (!DIGEST_IMAGE.test(config.image) && !(allowMutable === 'true' && IMAGE.test(config.image))) {
+    throw new Error('RUNNER_IMAGE must be pinned to a sha256 digest');
+  }
   return config;
 }
 

@@ -5,6 +5,8 @@ const {mkdtemp, readFile, rm} = require('node:fs/promises');
 const {tmpdir} = require('node:os');
 const {join} = require('node:path');
 const test = require('node:test');
+const {RULES_VERSION} = require('../src/tournament/rules');
+const {createSimulatorClient} = require('../src/simulator-client');
 
 const {
   planTournamentRun,
@@ -23,7 +25,7 @@ function runIdentity(overrides = {}) {
     runId: 'sample-orchestration-test',
     mode: 'sample',
     tournamentSeed: 'orchestration-seed',
-    rulesVersion: 'rules-v1',
+    rulesVersion: RULES_VERSION,
     simulatorVersion: 'pokemon-showdown@0.11.11',
     simulatorImage: 'metronome-simulator:test',
     runnerConcurrency: 4,
@@ -111,6 +113,9 @@ test('runTournament drives a new 32-entrant tournament to persisted completion',
       records.map(record => record.matchId).sort(),
       [...requestedMatchIds].sort()
     );
+    const reopened = await runTournament({stateRoot, identity,
+      runBattle() { assert.fail('completed evidence must not dispatch a battle'); }});
+    assert.equal(reopened.status, 'completed');
   });
 
 test('runTournament replans until completed metadata is persisted', async t => {
@@ -148,7 +153,7 @@ test('runTournament replans until completed metadata is persisted', async t => {
   );
 });
 
-test('runTournament sends no battles for terminal completed metadata', async t => {
+test('runTournament rejects completed metadata without the canonical evidence', async t => {
   const stateRoot = await createStateRoot(t);
   const identity = runIdentity({runId: 'already-completed-orchestration'});
   const initial = await planTournamentRun({
@@ -161,20 +166,38 @@ test('runTournament sends no battles for terminal completed metadata', async t =
     status: 'completed',
     completedAt: TEST_TIME,
   });
-  let battleRequestCount = 0;
-
-  const summary = await runTournament({
+  await assert.rejects(runTournament({
     stateRoot,
     identity,
-    async runBattle() {
-      battleRequestCount++;
-      throw new Error('terminal history must not execute battles');
-    },
-  });
+    runBattle() { assert.fail('damaged history must not dispatch a battle'); },
+  }), /Required tournament artifact .* is missing/);
+  assert.equal((await readJson(join(initial.runDirectory, 'run-metadata.json'))).status, 'completed');
+});
 
-  assert.equal(summary.status, 'completed');
-  assert.equal(summary.tournamentComplete, true);
-  assert.equal(battleRequestCount, 0);
+test('a saturated simulator leaves the same filesystem run resumable', async t => {
+  const stateRoot = await createStateRoot(t);
+  const identity = runIdentity({runnerConcurrency: 1});
+  const requests = [];
+  const client = createSimulatorClient({baseUrl: 'http://simulator', expectedSimulatorVersion: identity.simulatorVersion,
+    sleepImpl: async () => {}, randomImpl: () => 0,
+    async fetchImpl(_url, options) {
+      const request = JSON.parse(options.body);
+      requests.push(request);
+      return requests.length === 1 ? {status: 200, json: async () => responseForRequest(request, identity)} : {status: 503};
+    }});
+  await assert.rejects(runTournament({stateRoot, identity, simulatorClient: client}),
+    {code: 'SIMULATOR_RETRIES_EXHAUSTED', retryable: true});
+  assert.equal(requests.length, 5);
+  const acceptedId = requests[0].matchId;
+  const recovered = await planTournamentRun({stateRoot, identity});
+  assert.equal(recovered.metadata.status, 'running');
+  assert.equal(recovered.acceptedResultCount, 1);
+  assert.deepEqual(await readJsonLines(join(recovered.runDirectory, 'failures.jsonl')), []);
+  const resumed = await runTournament({stateRoot, identity, async runBattle(request) {
+    assert.notEqual(request.matchId, acceptedId);
+    return responseForRequest(request, identity);
+  }});
+  assert.equal(resumed.status, 'completed');
 });
 
 test('runTournament propagates executor and planner failures', async t => {

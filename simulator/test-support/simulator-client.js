@@ -54,6 +54,7 @@ function clientOptions(overrides = {}) {
     baseUrl: 'http://simulator.default.svc:3000',
     expectedSimulatorVersion: SIMULATOR_VERSION,
     sleepImpl: async () => {},
+    randomImpl: () => 0,
     ...overrides,
   };
 }

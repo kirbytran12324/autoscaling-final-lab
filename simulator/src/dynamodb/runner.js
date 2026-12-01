@@ -11,6 +11,7 @@ const {journalError} = require('./contracts');
 const {createAcceptanceQueue} = require('../runner/acceptance');
 const {emitRunnerEvent} = require('../runner/events');
 const {normalizeFailureError} = require('../runner/failures');
+const {isRetryableSimulatorFailure} = require('../simulator-client');
 
 // Observability cannot participate in acceptance/recovery correctness.
 async function observe(handler, value) {
@@ -146,7 +147,13 @@ function createDynamoStages({journal, identity, ownership,
         if (!request) return;
         let result;
         try { result = await battle(request); }
-        catch (error) { requestFailure ||= {request, error}; stopped = true; return; }
+        catch (error) {
+          if (!requestFailure || (isRetryableSimulatorFailure(requestFailure.error) && !isRetryableSimulatorFailure(error))) {
+            requestFailure = {request, error};
+          }
+          stopped = true;
+          return;
+        }
         try { await queue.enqueue(request, result); } catch { return; }
       }
     });
@@ -155,6 +162,11 @@ function createDynamoStages({journal, identity, ownership,
     if (storageFailure) throw storageFailure;
     if (requestFailure) {
       const {request, error} = requestFailure;
+      if (isRetryableSimulatorFailure(error)) {
+        emitRunnerEvent({onEvent}, {type: 'battle-interrupted', stage: plan.stage, round: plan.round ?? null,
+          matchId: request.matchId, acceptedResultCount: records.size});
+        throw error;
+      }
       const {name, code, status, message} = normalizeFailureError(error);
       const failure = {matchId: request.matchId, failedAt: now(),
         name: String(name).slice(0, 128), code: code?.slice(0, 128) ?? null,

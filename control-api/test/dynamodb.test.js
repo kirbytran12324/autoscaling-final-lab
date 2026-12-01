@@ -13,7 +13,7 @@ const database = {...config, storageBackend: 'dynamodb', tableName: 'metronome-r
   stateClaim: null, archiveClaim: null};
 
 test('database control configuration requires explicit table, Region, reports and workload identities', () => {
-  const environment = {CONTROL_AUTH_MODE: 'bearer', CONTROL_NAMESPACE: 'lab', RUNNER_IMAGE: 'runner:aws',
+  const environment = {CONTROL_AUTH_MODE: 'bearer', CONTROL_NAMESPACE: 'lab', RUNNER_IMAGE: config.image,
     RUNNER_STATUS_SECRET: 'status', SIMULATOR_BASE_URL: 'http://simulator', RULES_VERSION: 'rules',
     SIMULATOR_VERSION: 'version', CONTROL_OPERATOR_TOKEN: 'o'.repeat(32), RUNNER_STATUS_TOKEN: 's'.repeat(32),
     RUNNER_STATUS_URL: 'http://runner-status:3003', TOURNAMENT_STORAGE_BACKEND: 'dynamodb',
@@ -28,6 +28,7 @@ test('database control configuration requires explicit table, Region, reports an
     assert.throws(() => readConfig({...environment, [name]: undefined}), /required/);
   }
   assert.throws(() => readConfig({...environment, TOURNAMENT_STORAGE_BACKEND: 'unknown'}), /STORAGE_BACKEND/);
+  assert.throws(() => readConfig({...environment, CONTROL_ALLOW_MUTABLE_RUNNER_IMAGE: 'true'}), /local bearer-mode/);
 });
 
 test('database Jobs use explicit workload identities and backend configuration without a data PVC', () => {

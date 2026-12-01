@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const {simulateBattle, simulateBattleReplay} = require('../src/battle');
 const {createServer} = require('../src/server');
+const {hashSpectatorLog} = require('../src/replay-integrity');
 const {BattleStream} = require('pokemon-showdown');
 const {extractChannelMessages} = require('pokemon-showdown/dist/sim/battle');
 const input = {pokemon1: 'Snorlax', pokemon2: 'Clefable', seed: [12345, 23456, 34567, 45678], maxTurns: 100};
@@ -15,6 +16,8 @@ test('replay capture preserves the golden result and strips spectator-private li
   assert.match(replay.log, /^\|gametype\|singles/m);
   assert.match(replay.log, /^\|win\|p1$/m);
   assert.doesNotMatch(replay.log, /^\|(split|request|t:)\|/m);
+  assert.equal(plain.spectatorLogHashVersion, 1);
+  assert.equal(plain.spectatorLogHash, hashSpectatorLog(replay.log));
   assert.equal(Object.hasOwn(plain, 'log'), false);
 });
 
@@ -68,6 +71,7 @@ test('internal replay route regenerates fixed rules and rejects unsupported requ
   assert.equal(payload.result.matchId, body.matchId);
   assert.equal(payload.result.simulatorVersion, body.simulatorVersion);
   assert.equal(payload.result.protocolHash, (await simulateBattle(input)).protocolHash);
+  assert.equal(payload.result.spectatorLogHash, hashSpectatorLog(payload.log));
   assert.match(payload.log, /\|win\|p1/);
   for (const invalid of [{...body, rulesVersion: 'v2'}, {...body, simulatorVersion: 'old'}, {...body, maxTurns: 1}]) {
     const bad = await request(invalid);

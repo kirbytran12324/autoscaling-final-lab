@@ -52,6 +52,8 @@ test('the pinned battle engine matches the golden deterministic vector', async (
     termination: 'natural',
     protocolHash: '51889bae250badd20a432969b994b9aa9bf12818e4fe90afc60394c4d618f3e9',
     protocolLineCount: 94,
+    spectatorLogHashVersion: 1,
+    spectatorLogHash: '7b356572f46c6044b9310e190109beb309dd39e4de4241f35bb9276d48945402',
   });
 });
 

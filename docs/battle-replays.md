@@ -8,9 +8,10 @@ player. The downloadable offline report remains self-contained.
 
 ## Run locally
 
-Use Node 24.20.0. Install simulator and frontend dependencies with
-`npm ci --ignore-scripts` in their respective directories. From the repository
-root, start each service in its own terminal:
+Use Node 24. Install simulator dependencies with
+`npm ci --omit=optional --ignore-scripts` and frontend dependencies with
+`npm ci --ignore-scripts`. Start each service from the repository root in its
+own terminal:
 
 ```powershell
 node scripts/serve-replay-assets.mjs
@@ -67,8 +68,11 @@ capture logs. The original raw protocol hash still excludes timestamp lines;
 spectator extraction is a separate operation and never changes that hash.
 
 Verification includes match identity, participants, seed, engine version, winner,
-outcome, turns, termination, and protocol hash. Hostname and wall-clock duration
-are operational observations and are not compared. Mismatches return
+outcome, turns, termination, and protocol hash. New results also save a versioned
+SHA-256 digest of the spectator transcript. Playback compares the regenerated
+transcript with this digest when one exists. Historical archives still verify the
+result and protocol hash and display their transcript verification status.
+Hostname and wall-clock duration remain operational observations. Mismatches return
 `409 REPLAY_MISMATCH` with no playable log; unsupported versions return
 `422 REPLAY_UNSUPPORTED`. Temporary failure, busy, and timeout responses offer a
 retry. Logs are never uploaded to the public Showdown replay service.
@@ -91,8 +95,8 @@ The frontend vendors the battle/replay subset at client commit
 are frozen from `pokemon-showdown@0.11.11`; sprite dimensions are a separately
 hashed snapshot from the asset host. `vendor/showdown/manifest.json` records
 every source checksum. `npm run build:showdown` verifies inputs and rebuilds the
-isolated classic-script engine; frontend development and production builds run
-it automatically without network downloads. The data adapter converts the old
+isolated classic-script engine. Frontend builds use the npm-locked jQuery
+distribution alongside the pinned battle engine. The data adapter converts the old
 simulator's text placeholders to the pinned client's syntax without modifying
 battle inputs or logs.
 
@@ -165,6 +169,11 @@ Use `REPLAY_CHECK_URL` for a different production origin,
 `REPLAY_ASSET_URL` for a different pinned asset directory, or
 `REPLAY_CHECK_BROWSER=msedge` / `chrome` for an installed browser channel.
 Screenshots are written to the ignored `.validation` directory.
+
+CI runs the same player check against the tested production images using a
+committed completed run and synthetic graphics and audio. It intercepts and
+blocks unexpected browser requests. Use the pinned local snapshot for the
+full asset delivery check, including content types, caching and ranges.
 
 For Kubernetes, the API uses `SIMULATOR_BASE_URL=http://metronome-simulator`.
 The API and simulator remain internal ClusterIP services. Start the workstation

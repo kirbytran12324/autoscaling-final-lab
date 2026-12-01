@@ -63,17 +63,15 @@ async function runCli({env = process.env, args = process.argv.slice(2),
     } else if (backend === 'dynamodb') {
       const {parseIdentityConfiguration} = require('./runner-cli');
       const {parseBackendConfiguration, createJournalFromEnvironment} = require('./dynamodb/runtime');
-      const {createObjectStoreFromEnvironment} = require('./dynamodb/object-store');
+      const {createObjectStoreFromEnvironment, parseObjectStoreConfiguration} = require('./dynamodb/object-store');
       const {publishRun: publishDynamoRun} = require('./dynamodb/publisher');
       if (!Array.isArray(args) || (args.length && !(args.length === 1 && args[0] === '--check-config'))) {
         throw new TypeError('The only supported argument is --check-config');
       }
       parseBackendConfiguration(env);
       const identity = parseIdentityConfiguration(env);
+      if (!parseObjectStoreConfiguration(env)) throw new TypeError('Report object storage must be configured');
       if (args[0] === '--check-config') {
-        if (!env.TOURNAMENT_REPORT_BUCKET && !env.DYNAMODB_LOCAL_OBJECT_ROOT) {
-          throw new TypeError('Report object storage must be configured');
-        }
         stdout(`Publication configuration valid: runId=${identity.runId}`);
         return 0;
       }

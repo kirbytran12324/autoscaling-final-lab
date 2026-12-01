@@ -118,10 +118,20 @@ records or completed archives are deleted by pagination; aggregate history
 memory still grows with retained records, so a future retention policy must
 remain separate from immutable archive retention.
 
-Runner Job `mt-runner-<id>-1` starts suspended, then reconciliation applies its
-desired state. Generated Pods run non-root, drop capabilities, use a read-only
-root filesystem, and disable ServiceAccount automounting. Seed, versions, image,
-and concurrency remain frozen across replacement and resume.
+Runner and publisher Jobs start suspended with a reference to the slot's
+Kubernetes UID. Reconciliation rechecks the slot and registry before changing a
+Job's suspension with a Kubernetes version precondition. Slot release first
+marks the generation as draining, then waits for its Jobs and Pods. A delayed
+creation request can leave a suspended Job for garbage collection by the old
+slot owner reference. New controls accept digest-pinned images by default.
+Generated Pods run non-root, drop capabilities, use a read-only root filesystem,
+and disable ServiceAccount automounting. Seed, versions, image, and concurrency
+remain frozen across replacement and resume.
+
+Before upgrading a deployment that predates slot fencing, stop its API Pods
+and preserve the slot and registry. Start the new API with the added Job `list`
+permission. Existing record configuration remains frozen, so avoid scheduling
+new releases from an active reservation that pinned only a mutable tag.
 
 The active PVC **must use ReadWriteOncePod with a compatible CSI driver**.
 The reservation admits one logical run; RWOP fences overlapping Pod attachment.
@@ -131,8 +141,8 @@ static Jobs concurrently or force-delete/detach an unreachable writer.
 Pause terminates active Pods. SIGTERM stops new scheduling and drains in-flight
 requests and accepted-result writes. The 180-second grace period exceeds the
 normal four 30-second request attempts and retry delays. A replacement resumes
-from accepted results and the immutable identity. Genuine request failures
-while draining still fail the tournament. Forced kills during writes can leave
+from accepted results and the immutable identity. Non-retryable simulator failures
+can still fail the tournament while draining. Forced kills during writes can leave
 malformed evidence, which recovery rejects rather than silently repairing.
 
 After runner success, the API saves recent logs, foreground-deletes the Job,
@@ -149,11 +159,13 @@ Pods are removed. The explorer validates independently before serving. Failed
 publication retains the slot and can retry without rerunning battles. The first
 retry may return `PUBLICATION_DRAINING`; retry after old Pods terminate.
 
-Runner Job failure holds the slot for inspection. `release-failed` removes its
-Job/Pods and releases the slot while preserving registry/disk evidence. It does
-not repair failed metadata. A terminally failed tournament needs a new ID.
-Infrastructure failures with running metadata use the bounded Job retry policy;
-additional recovery after exhaustion remains an operator procedure.
+If the latest runner Pod exhausted simulator transport retries with exit code
+75, the run remains resumable and the control page shows it as paused. Resume
+drains the failed Job and starts a fresh Job attempt with the original run ID.
+The first request can return `RUNNER_DRAINING` while the previous Pods terminate.
+Other runner Job failures hold the slot for inspection. `release-failed` removes
+the Job and Pods and releases the slot while preserving registry and disk
+evidence. A terminally failed tournament needs a new ID.
 
 ## Kubernetes resources for your lab
 
@@ -186,7 +198,7 @@ Write and review these resources in order; none are provisioned by these app cha
 | API group | Resource | Required verbs |
 | --- | --- | --- |
 | core | `configmaps` | `get`, `list`, `create`, `update`, `delete` |
-| batch | `jobs` | `get`, `create`, `patch`, `delete` |
+| batch | `jobs` | `get`, `list`, `create`, `patch`, `delete` |
 | core | `pods` | `list` |
 | core | `pods/log` | `get` |
 
@@ -203,7 +215,8 @@ objects but do not authorize them.
 | `CONTROL_OPERATOR_TOKEN` | Secret `operator-token`; required only in bearer mode |
 | `RUNNER_STATUS_TOKEN` | Secret `runner-status-token` |
 | `RUNNER_STATUS_SECRET` | Name of that Secret |
-| `RUNNER_IMAGE` | Tested runner/simulator image; use digest for releases |
+| `RUNNER_IMAGE` | Tested runner/simulator image with `@sha256:<64 lowercase hex characters>` |
+| `CONTROL_ALLOW_MUTABLE_RUNNER_IMAGE` | Optional local override `true` for tagged bearer-mode filesystem controls only |
 | `RUNNER_STATE_CLAIM` / `ARCHIVE_CLAIM` | Active / archive PVC names |
 | `SIMULATOR_BASE_URL` | `http://metronome-simulator` |
 | `RULES_VERSION` | `metronome-singles-v1` |

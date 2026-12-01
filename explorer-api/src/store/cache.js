@@ -6,6 +6,7 @@ const {ArtifactStoreError} = require('../errors');
 const {REPORT_FILE} = require('./contracts');
 const {buildMatchContext} = require('./context');
 const {toSummary} = require('./projections');
+const {SummaryCache} = require('./summary-cache');
 class RunCache extends ArtifactAccess {
   constructor(options) {
     super(options);
@@ -13,7 +14,7 @@ class RunCache extends ArtifactAccess {
     this.cachedRun = null;
     this.pendingLoads = new Map();
     this.loadTail = Promise.resolve();
-    this.summaryCache = new Map();
+    this.summaryCache = new SummaryCache();
   }
 async loadCompletedRun(runId) {
     const runDirectory = await this.assertSafeRunDirectory(runId);

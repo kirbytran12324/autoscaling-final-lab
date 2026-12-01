@@ -10,7 +10,8 @@ license. Original headers and full license texts are included. The vendored sour
 under `source/`, and `manifest.json` identifies and hashes every input.
 
 The MIT simulator formatter and battle data come from pokemon-showdown@0.11.11.
-The jQuery 1.11.0 script retains its MIT notice. The Caja sanitizer's Apache-2.0
+The player uses jQuery 3.8.0 from the npm lockfile. Its official distribution and
+MIT license are copied into the generated viewer. The Caja sanitizer's Apache-2.0
 attribution is supplied below because its upstream minified file has no license
 header. Sprite geometry metadata is a frozen snapshot from the
 Showdown asset host; the manifest records its URL and retrieval date.
@@ -64,7 +65,6 @@ use upstream's explicit `battle-*.ts` MIT licensing statement.
 | `play.pokemonshowdown.com/style/battle-log.css` | Showdown client repository license, AGPLv3 |
 | `play.pokemonshowdown.com/style/replay.css` | Showdown client repository license, AGPLv3 |
 | `play.pokemonshowdown.com/style/utilichart.css` | Showdown client repository license, AGPLv3 |
-| `play.pokemonshowdown.com/js/lib/jquery-1.11.0.min.js` | Copyright 2005, 2014 jQuery Foundation, Inc.; MIT; original header retained |
 | `play.pokemonshowdown.com/js/lib/html-sanitizer-minified.js` | Google Caja; Apache-2.0; attribution below |
 | `server/chat-formatter.ts` | MIT; Copyright 2011–2026 Guangcong Luo and other contributors; see `server/LICENSE` |
 | `snapshots/battle-data.json` | Derived from the same MIT simulator data and English text; see `server/LICENSE` |

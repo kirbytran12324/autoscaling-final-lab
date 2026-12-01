@@ -33,6 +33,8 @@ Runs one deterministic Pokémon battle.
   "seed": [12345, 23456, 34567, 45678],
   "simulatorVersion": "pokemon-showdown@0.11.11",
   "protocolHash": "64-character SHA-256 value",
+  "spectatorLogHashVersion": 1,
+  "spectatorLogHash": "64-character SHA-256 value",
   "servedBy": "simulator-pod-name",
   "durationMs": 12.34
 }
@@ -42,6 +44,8 @@ Runs one deterministic Pokémon battle.
 itself, it proves only response attribution to the reported hostname. Phase 7
 establishes that traffic reached each Ready replica by reconciling those values
 with the captured Pod and EndpointSlice evidence.
+
+`protocolHash` records the normalized raw protocol. `spectatorLogHash` records the SHA-256 of the public UTF-8 transcript, including its final newline. Saved legacy records can omit the spectator digest pair.
 
 ### Invalid request — `400 Bad Request`
 
@@ -69,9 +73,7 @@ Confirms that the HTTP server process is running.
 ## `GET /health/ready`
 
 Confirms that the Pokémon Showdown engine data loaded successfully with the
-expected tournament invariants and that the local admission queue has capacity.
-It returns `503` with `status: "not-ready"` while that queue is full. Liveness
-continues to report process health independently of admission capacity.
+expected species and move counts. A saturated queue sheds requests at the battle routes while the replica remains ready for subsequent work.
 
 ### Response — `200 OK`
 
@@ -93,9 +95,8 @@ rejection when busy). Invalid values stop startup. Increasing replica count
 adds independent capacity without changing seeds or tournament results.
 
 When capacity is full, valid battle requests receive `503`, `Retry-After: 1`,
-and error code `SIMULATOR_BUSY`. Retry the same match ID, participants and seed;
-overload is never a draw or an accepted result. The existing runner retries
-operational failures using its bounded retry policy. Disconnected queued
+and error code `SIMULATOR_BUSY`. Retry the same match ID, participants, and seed.
+The runner drains in-flight successes when the transient retry budget is exhausted and can resume the same run once capacity returns. Disconnected queued
 requests are removed; already executing simulations retain their slot until
 they finish, and their abandoned responses are discarded.
 `durationMs` continues to measure execution time after admission, excluding

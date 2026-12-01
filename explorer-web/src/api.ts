@@ -25,14 +25,20 @@ export async function loadReplay(runId: string, matchId: string, signal?: AbortS
   const {replay} = await getJson<{replay: VerifiedReplay}>(
     `/api/runs/${encodeURIComponent(runId)}/matches/${encodeURIComponent(matchId)}/replay`, signal);
   if (replay?.verified !== true || replay.runId !== runId || replay.matchId !== matchId ||
+      (replay.verification !== undefined && replay.verification !== 'spectator-log-digest' &&
+        replay.verification !== 'deterministic-result') ||
       typeof replay.log !== 'string' || !replay.log.trim()) {
     throw new ApiRequestError('The replay response could not be verified.', 'REPLAY_INVALID_RESPONSE', 502);
   }
   return replay;
 }
 
-export async function listRuns(signal?: AbortSignal): Promise<RunSummary[]> {
-  return (await getJson<{runs: RunSummary[]}>('/api/runs', signal)).runs;
+export interface RunCatalogPage {runs: RunSummary[]; nextCursor: string | null}
+
+export async function listRuns(cursor: string | null, signal?: AbortSignal): Promise<RunCatalogPage> {
+  const suffix = cursor ? `?${new URLSearchParams({cursor})}` : '';
+  const {runs, nextCursor} = await getJson<{runs: RunSummary[]; nextCursor?: string | null}>(`/api/runs${suffix}`, signal);
+  return {runs, nextCursor: nextCursor ?? null};
 }
 
 export async function loadRun(runId: string, signal?: AbortSignal) {

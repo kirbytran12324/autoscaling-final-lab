@@ -133,7 +133,85 @@ Packet-level DNS, allowed/denied NetworkPolicy connections, Pod Identity/CNI
 bootstrap, logs, AMI rollout behavior, and full lifecycle testing await AWS.
 Do not describe planning or mocked tests as live integration evidence.
 
+## Start and stop the archive preview
+
+Run these commands from the repository root in the checkout that owns the
+local lab and edge Terraform state. The script looks up your current public
+IPv4 through `https://checkip.amazonaws.com` and uses a `/32` to update the
+EKS public endpoint allowlist. Startup also allows that address through the
+preview WAF and checks HTTPS from your laptop. Set
+`--admin-ipv4-cidr=YOUR.PUBLIC.IP/32` to override the lookup.
+
+**Start the preview**
+
+```powershell
+node infra/aws/tools/aws-preview.mjs up --confirm-account=206690614118
+```
+
+Startup uses the existing retained S3 bucket, DynamoDB table, and image
+repositories. It requires the delegated `aws.kirbymoto.me` hosted zone, issued
+ACM certificates in Singapore and Virginia, and the approved ECR release
+receipt at `.validation/ecr-release.json`. Use `--receipt=PATH` if you keep the
+receipt elsewhere. Startup checks public DNS delegation and falls back to
+Google Public DNS over HTTPS if the local DNS query fails.
+Startup creates the EKS lab, installs the load balancer
+controller and archive workloads, and waits for the internal ALB and
+CloudFront. It checks the dashboard, readiness, and catalog over HTTPS. If
+`sample-32-002` is published, it also verifies two match pages and the report
+against the committed fixture digest. A first preview reports archive verification
+pending and prints the reviewed `deployment.env` path for the separate
+[fixture import](../../../k8s/aws/README.md#prepare-the-first-archive-fixture).
+Public dashboard DNS stays unpublished. Tournament execution is separate.
+
+If delayed VPC Flow Logs delivery recreates `/metronome/lab/vpc-flow` after
+shutdown, startup checks that exact group and imports it into the lab
+Terraform state as part of the reviewed startup plan. It sets the normal
+seven-day retention and lab tags. Startup stops before provisioning if
+the group has conflicting settings or is still a flow log destination.
+
+**Stop the preview**
+
+```powershell
+node infra/aws/tools/aws-preview.mjs down --confirm-account=206690614118
+```
+
+If you previously created a VPC-connected CloudShell environment for the
+lab, delete that environment in the AWS console and wait for its network
+interface to disappear. The stop command checks for the interface before
+making changes. Future preview runs use the laptop's EKS access and require
+no CloudShell environment.
+
+Shutdown detaches CloudFront, removes the Ingress while the controller is
+still running, and waits for the ALB and target groups to disappear before
+destroying the cluster, workers, NAT gateway, lab VPC, and lab log groups.
+It recognizes the completed sample import and its verified ConfigMap,
+publisher ServiceAccount, and Job-owned Pods during the namespace inventory.
+It stops for running, failed, or unreviewed Jobs. Export any logs you need before
+stopping. Thirty seconds after destruction, shutdown checks the exact VPC flow
+log group and reports a late group for explicit review. Check again later when
+retiring the lab because delayed delivery can extend past that window.
+ECR images, DynamoDB records, S3
+reports, the hosted zone, certificates, and account identity remain. Retained
+storage and DNS can still incur charges.
+
+Both commands use the `metronome-terraform` profile backed by a current
+`metronome-lab` login. Use Node.js, AWS CLI v2, Terraform, kubectl, Helm 3,
+and curl available. Startup also needs Python with PyYAML. On Windows the
+preview uses the portable Helm and Python virtual environment under
+`.validation/` when present. Set `TERRAFORM_BIN`, `KUBECTL_BIN`, `HELM_BIN`,
+or `PYTHON_BIN` to use a specific executable.
+
+Run one lifecycle operation at a time. If a step fails or your network
+changes, address the reported prerequisite and retry the same command.
+Review unexpected Terraform changes before retrying.
+Saved plans and temporary Kubernetes configuration are under the ignored
+`.validation/aws-preview-*` directories.
+
 ## Teardown after an approved deployment
+
+Use the preview stop command above for routine archive sessions. This section
+documents the lower-level procedure for foundation-only deployments and
+manual recovery.
 
 Impact: terminates workers, deletes their root disks and cluster, removes lab
 networking/IAM, and deletes both log groups including their records. Export any

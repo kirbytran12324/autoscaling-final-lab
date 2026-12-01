@@ -4,8 +4,9 @@ const assert = require('node:assert/strict');
 const {readConfig} = require('../src/config');
 const {startServer} = require('../src/server');
 const {environment: albEnvironment} = require('./alb-fixture');
+const {config} = require('./helpers');
 
-const environment = {CONTROL_AUTH_MODE: 'bearer', CONTROL_NAMESPACE: 'lab', RUNNER_IMAGE: 'runner:test', RUNNER_STATE_CLAIM: 'state',
+const environment = {CONTROL_AUTH_MODE: 'bearer', CONTROL_NAMESPACE: 'lab', RUNNER_IMAGE: config.image, RUNNER_STATE_CLAIM: 'state',
   ARCHIVE_CLAIM: 'archives', RUNNER_STATUS_SECRET: 'status', SIMULATOR_BASE_URL: 'http://simulator',
   RULES_VERSION: 'rules', SIMULATOR_VERSION: 'version', CONTROL_OPERATOR_TOKEN: 'o'.repeat(32),
   RUNNER_STATUS_TOKEN: 's'.repeat(32), RUNNER_STATUS_URL: 'http://runner-status:3003'};
@@ -26,6 +27,11 @@ test('startup rejects missing, invalid, or shared tokens and malformed configura
   const managed = readConfig({...environment, ...albEnvironment, CONTROL_OPERATOR_TOKEN: undefined});
   assert.equal(managed.auth.mode, 'alb');
   assert.equal(managed.auth.token, undefined);
+  assert.throws(() => readConfig({...environment, RUNNER_IMAGE: 'runner:latest'}), /pinned/);
+  assert.throws(() => readConfig({...environment, RUNNER_IMAGE: `runner@sha256:${'a'.repeat(63)}`}), /pinned/);
+  const localImage = {...environment, RUNNER_IMAGE: 'runner:test', CONTROL_ALLOW_MUTABLE_RUNNER_IMAGE: 'true'};
+  assert.equal(readConfig(localImage).image, 'runner:test');
+  assert.throws(() => readConfig({...localImage, ...albEnvironment, CONTROL_OPERATOR_TOKEN: undefined}), /local bearer-mode/);
 });
 
 test('production server is live but not ready without Kubernetes credentials and never starts Jobs on deployment', async t => {

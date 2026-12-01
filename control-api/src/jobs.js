@@ -1,12 +1,17 @@
 'use strict';
 
+const SLOT = 'metronome-runner-slot';
+
 function jobName(runId, kind = 'runner', attempt = 1) { return `mt-${kind}-${runId}-${attempt}`; }
 
-function buildJob(run, config, kind = 'runner', attempt = 1) {
+function slotOwner(uid) { return {apiVersion: 'v1', kind: 'ConfigMap', name: SLOT, uid}; }
+
+function buildJob(run, config, kind = 'runner', attempt = 1, slotUid) {
   const publisher = kind === 'publish';
   const database = config.storageBackend === 'dynamodb';
   const labels = {'app.kubernetes.io/managed-by': 'metronome-control',
-    'metronome.run-id': run.runId, 'metronome.kind': kind};
+    'metronome.run-id': run.runId, 'metronome.kind': kind,
+    ...(slotUid ? {'metronome.slot-uid': slotUid} : {})};
   const env = {TOURNAMENT_RUN_ID: run.runId, TOURNAMENT_MODE: run.mode,
     TOURNAMENT_SEED: run.seed, RUNNER_CONCURRENCY: String(run.concurrency),
     ...(!database ? {TOURNAMENT_STATE_ROOT: '/state'} : {}), SIMULATOR_BASE_URL: config.simulatorUrl,
@@ -35,8 +40,8 @@ function buildJob(run, config, kind = 'runner', attempt = 1) {
     container.ports = [{name: 'status', containerPort: config.statusPort}];
   }
   return {apiVersion: 'batch/v1', kind: 'Job', metadata: {name: jobName(run.runId, kind, attempt),
-    namespace: config.namespace, labels}, spec: {completions: 1, parallelism: 1,
-    suspend: !publisher, backoffLimit: 2, podReplacementPolicy: 'Failed',
+    namespace: config.namespace, labels, ...(slotUid ? {ownerReferences: [slotOwner(slotUid)]} : {})},
+  spec: {completions: 1, parallelism: 1, suspend: true, backoffLimit: 2, podReplacementPolicy: 'Failed',
     template: {metadata: {labels}, spec: {restartPolicy: 'Never',
       ...(database ? {serviceAccountName: publisher ? config.publisherServiceAccount : config.runnerServiceAccount} : {}),
       automountServiceAccountToken: false, terminationGracePeriodSeconds: 180,
@@ -44,4 +49,4 @@ function buildJob(run, config, kind = 'runner', attempt = 1) {
         fsGroup: 1000, seccompProfile: {type: 'RuntimeDefault'}}, containers: [container], volumes}}}};
 }
 
-module.exports = {buildJob, jobName};
+module.exports = {buildJob, jobName, slotOwner, SLOT};
