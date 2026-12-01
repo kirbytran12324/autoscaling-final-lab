@@ -3,30 +3,30 @@
   "environment": "metronome-dev",
   "release": {
     "schemaVersion": 1,
-    "commit": "8f126ad6f299c9236536e7147e0b082e6b0b85d2",
-    "workflowRun": "https://github.com/kirbytran12324/autoscaling-final-lab/actions/runs/46136325860",
+    "commit": "74b2ed70885f6366f3d7a2b91fa7f64df44de87c",
+    "workflowRun": "https://github.com/kirbytran12324/autoscaling-final-lab/actions/runs/46692716188",
     "workflowAttempt": "1",
     "images": {
-      "control-api": "ghcr.io/kirbytran12324/metronome-control-api@sha256:b2033ce4e6ba241b9d6cfee86c68245c522cb1109d33772f7086249723b4c9a1",
-      "explorer-api": "ghcr.io/kirbytran12324/metronome-explorer-api@sha256:604c862f055bb3e80d989631ee9cbee1a3a6aed483573e3f549aba4c0c9350e9",
-      "explorer-web": "ghcr.io/kirbytran12324/metronome-explorer-web@sha256:37282abe272f5831376f9bed1bf1d72213d75113f0c5e9828d0c07af395bbc9b",
-      "load-test": "ghcr.io/kirbytran12324/metronome-load-test@sha256:775f0e4b36ca322761f2e9d3e093a54603f860a4972222984268b764c86b6eb0",
-      "simulator": "ghcr.io/kirbytran12324/metronome-simulator@sha256:14e8f751934acdca8c476ce9f27b55a06f0abd97b6228bbb8bbab70917e5d63b"
+      "control-api": "ghcr.io/kirbytran12324/metronome-control-api@sha256:f8855368c4432017afd61363ea66eb6e34c09eb59a2de52a231c2f7a1d37a5f4",
+      "explorer-api": "ghcr.io/kirbytran12324/metronome-explorer-api@sha256:1265e819098ca938a07de8b0f92224349239049741b0bb23cb6e9cb0376ac5c6",
+      "explorer-web": "ghcr.io/kirbytran12324/metronome-explorer-web@sha256:25aa2deda2c1e3b1e1f244ec0e84752e494039387fbe2973a92828b6e6569797",
+      "load-test": "ghcr.io/kirbytran12324/metronome-load-test@sha256:a967d1875cd17bbeec8e2512758d8206b36f132f824108826891211adb008a85",
+      "simulator": "ghcr.io/kirbytran12324/metronome-simulator@sha256:8fad632fd4de572c8991e1c43dbb64b31b8a0697be9267fbd8e2718238ec8944"
     }
   },
   "previous": {
-    "image": "ghcr.io/kirbytran12324/metronome-simulator@sha256:75618a5f113543a208c9e0ec3bf1e9a1532e984637fe450f4ba5dfad0d7a52fd",
+    "image": "ghcr.io/kirbytran12324/metronome-simulator@sha256:14e8f751934acdca8c476ce9f27b55a06f0abd97b6228bbb8bbab70917e5d63b",
     "release": {
       "schemaVersion": 1,
-      "commit": "ea571df2f98bc604a1cf0e91327745d361100c82",
-      "workflowRun": "https://github.com/kirbytran12324/autoscaling-final-lab/actions/runs/39826139380",
+      "commit": "8f126ad6f299c9236536e7147e0b082e6b0b85d2",
+      "workflowRun": "https://github.com/kirbytran12324/autoscaling-final-lab/actions/runs/46136325860",
       "workflowAttempt": "1",
       "images": {
-        "control-api": "ghcr.io/kirbytran12324/metronome-control-api@sha256:f7c12a7cb3e00864793f1e79cfa29a7507ec6132dc4c3c4f4128381d24c537cd",
-        "explorer-api": "ghcr.io/kirbytran12324/metronome-explorer-api@sha256:1f8b2d1032875d78fde1927a35e935073e40ac89a245e5eeea37fd14cea11047",
-        "explorer-web": "ghcr.io/kirbytran12324/metronome-explorer-web@sha256:9901f56037169f3c8dae1d8da2f21a0208e06c11e00b084846726f8c1bbe9549",
-        "load-test": "ghcr.io/kirbytran12324/metronome-load-test@sha256:592e42d8dfbb8d1a12cac4727ba4407a2fcd4df1161492caa0cf849a95517132",
-        "simulator": "ghcr.io/kirbytran12324/metronome-simulator@sha256:75618a5f113543a208c9e0ec3bf1e9a1532e984637fe450f4ba5dfad0d7a52fd"
+        "control-api": "ghcr.io/kirbytran12324/metronome-control-api@sha256:b2033ce4e6ba241b9d6cfee86c68245c522cb1109d33772f7086249723b4c9a1",
+        "explorer-api": "ghcr.io/kirbytran12324/metronome-explorer-api@sha256:604c862f055bb3e80d989631ee9cbee1a3a6aed483573e3f549aba4c0c9350e9",
+        "explorer-web": "ghcr.io/kirbytran12324/metronome-explorer-web@sha256:37282abe272f5831376f9bed1bf1d72213d75113f0c5e9828d0c07af395bbc9b",
+        "load-test": "ghcr.io/kirbytran12324/metronome-load-test@sha256:775f0e4b36ca322761f2e9d3e093a54603f860a4972222984268b764c86b6eb0",
+        "simulator": "ghcr.io/kirbytran12324/metronome-simulator@sha256:14e8f751934acdca8c476ce9f27b55a06f0abd97b6228bbb8bbab70917e5d63b"
       }
     }
   }
