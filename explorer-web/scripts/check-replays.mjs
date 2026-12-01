@@ -75,6 +75,30 @@ const waitGraphics = () => player().waitForFunction(() =>
     /\/sprites\/(ani|gen)/.test(image.src) && image.complete && image.naturalWidth > 0).length >= 2,
 null, {timeout: 30000});
 
+async function assertNoHorizontalOverflow(surface, label) {
+  const overflow = await surface.evaluate(() => {
+    const viewport = innerWidth;
+    const scrollWidth = document.documentElement.scrollWidth;
+    if (scrollWidth <= viewport) return null;
+    const oversized = [];
+    for (const element of document.body.querySelectorAll('*')) {
+      const box = element.getBoundingClientRect();
+      const right = Math.ceil(box.right + scrollX);
+      if (right <= viewport || box.width === 0) continue;
+      let clipped = false;
+      for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowX !== 'visible' && parent.getBoundingClientRect().right + scrollX <= viewport) {
+          clipped = true;
+          break;
+        }
+      }
+      if (!clipped) oversized.push({element: element.tagName, id: element.id, classes: element.getAttribute('class'), right});
+    }
+    return {viewport, scrollWidth, oversized: oversized.sort((a, b) => b.right - a.right).slice(0, 8)};
+  });
+  assert.equal(overflow, null, `${label} overflows horizontally ${JSON.stringify(overflow)}`);
+}
+
 try {
   const playerResponse = await context.request.get(new URL('/showdown/player.html', base).href);
   assert.equal(playerResponse.headers()['x-frame-options'], undefined);
@@ -145,10 +169,11 @@ try {
   assert.equal(playingFrame.isDetached(), true);
 
   await page.setViewportSize({width: 375, height: 812});
+  await assertNoHorizontalOverflow(page, 'Mobile report');
   const mobile = await open('group-A-000002');
   await mobile.locator('#next').click(); await waitTurn(1); await waitGraphics();
-  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  assert.ok(await player().evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await assertNoHorizontalOverflow(page, 'Mobile report with replay open');
+  await assertNoHorizontalOverflow(player(), 'Mobile replay player');
   await page.screenshot({path: path.join(output, 'replay-mobile.png')});
   await mobile.locator('#next').focus(); await page.keyboard.press('Tab');
   assert.equal(await player().evaluate(() => document.activeElement.id), 'sides');
