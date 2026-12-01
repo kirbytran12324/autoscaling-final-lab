@@ -95,7 +95,10 @@ function createApp({store, logger = console, readiness = async () => true, repla
 
       const parts = url.pathname.split('/').filter(Boolean);
       if (parts.length === 2 && parts[0] === 'api' && parts[1] === 'runs') {
-        return sendJson(response, 200, {runs: await store.listRuns()});
+        assertAllowedParameters(url.searchParams, ['cursor', 'limit']);
+        return sendJson(response, 200, await store.listRunPage({
+          cursor: url.searchParams.get('cursor'), limit: parseLimit(url.searchParams.get('limit')),
+        }));
       }
       if (parts.length < 3 || parts[0] !== 'api' || parts[1] !== 'runs') {
         throw new ApiError(404, 'NOT_FOUND', 'Endpoint was not found.');

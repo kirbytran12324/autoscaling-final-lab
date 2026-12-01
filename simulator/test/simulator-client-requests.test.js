@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   createSimulatorClient,
+  isRetryableSimulatorFailure,
   validateBattleResult,
 } = require('../src/simulator-client');
 const {
@@ -182,6 +183,25 @@ test('runBattle exhausts four attempts with an informative preserved cause', asy
   assert.match(error.message, /group-A-000001/);
   assert.match(error.message, /4 attempts/);
   assert.strictEqual(error.cause, failures[3]);
+  assert.equal(isRetryableSimulatorFailure(error), true);
+});
+
+test('retries honor bounded Retry-After and distinguish exhausted HTTP errors', async () => {
+  const delays = [];
+  let status = 503;
+  const client = createSimulatorClient(clientOptions({
+    fetchImpl: async () => ({status, headers: new Headers({'retry-after': '600'})}),
+    sleepImpl: async delay => delays.push(delay), randomImpl: () => 0.5,
+  }));
+  const unavailable = await client.runBattle(battleRequest()).catch(error => error);
+  assert.equal(isRetryableSimulatorFailure(unavailable), true);
+  assert.deepEqual(delays, [5000, 5000, 5000]);
+  delays.length = 0;
+  status = 400;
+  const rejected = await client.runBattle(battleRequest()).catch(error => error);
+  assert.equal(isRetryableSimulatorFailure(rejected), false);
+  assert.equal(rejected.cause.status, 400);
+  assert.deepEqual(delays, [375, 625, 1125]);
 });
 
 test('runBattle does not mutate frozen request or response data', async () => {

@@ -95,13 +95,24 @@ function parseRange(value, size) {
   return {start, end, partial: true};
 }
 
-const server = createServer(async (request, response) => {
+async function serveRequest(request, response) {
   baseHeaders(response);
   if (!['GET', 'HEAD'].includes(request.method)) {
     reply(response, 405, 'method not allowed\n', {Allow: 'GET, HEAD'});
     return;
   }
-  const requestUrl = new URL(request.url || '/', 'http://asset-server.local');
+  let requestUrl;
+  try {
+    const target = request.url || '';
+    const origin = 'http://asset-server.local';
+    requestUrl = new URL(target, origin);
+    if (!target.startsWith('/') || target.startsWith('//') || requestUrl.origin !== origin) {
+      throw new TypeError('Expected an origin-form request target');
+    }
+  } catch {
+    reply(response, 400, 'invalid request target\n');
+    return;
+  }
   if (requestUrl.pathname === '/health/live') {
     reply(response, 200, request.method === 'HEAD' ? '' : 'ok\n');
     return;
@@ -167,9 +178,19 @@ const server = createServer(async (request, response) => {
     response.end();
     return;
   }
+  if (response.destroyed) return;
   const stream = createReadStream(physicalTarget, {start: range.start, end: range.end});
+  response.once('close', () => stream.destroy());
   stream.on('error', () => response.destroy());
   stream.pipe(response);
+}
+
+const server = createServer((request, response) => {
+  serveRequest(request, response).catch(() => {
+    if (response.destroyed) return;
+    if (response.headersSent) response.destroy();
+    else reply(response, 500, 'asset read failed\n');
+  });
 });
 
 server.listen(options.port, options.host, () => {

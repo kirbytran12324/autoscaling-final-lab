@@ -119,7 +119,8 @@ try {
   await start(backend, ['--read-only', '--tmpfs', '/tmp', '--network', network,
     '--network-alias', 'metronome-control-api', '--mount',
     `type=bind,source=${path.join(root, 'control-api')},target=/fixture/control-api,readonly`,
-    'node:24.20.0-bookworm-slim', 'node', '-e', fixture]);
+    'node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530',
+    'node', '-e', fixture]);
   await start(controlWeb, ['--read-only', '--tmpfs', '/tmp', '--network', network,
     '--add-host', 'metronome-explorer-api:127.0.0.1', '--mount',
     `type=bind,source=${path.join(root, 'explorer-web/control-proxy.conf')},target=/etc/nginx/control.d/control.conf,readonly`,

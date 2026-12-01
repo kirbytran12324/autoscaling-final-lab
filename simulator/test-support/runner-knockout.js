@@ -12,6 +12,7 @@ const {tmpdir} = require('node:os');
 const {join} = require('node:path');
 const test = require('node:test');
 const {
+  buildGroupStandingsArtifact,
   buildKnockoutRecoveryPlan,
   executeKnockoutPlan,
   planTournamentRun,
@@ -158,6 +159,8 @@ async function transitionedTournament(t, identity = runIdentity()) {
     acceptedRecord(request, identity)
   );
   await writeRecords(groupPlan.runDirectory, groupRecords);
+  await writeJson(join(groupPlan.runDirectory, 'standings.json'), buildGroupStandingsArtifact(groupPlan,
+    new Map(groupRecords.map(record => [record.matchId, record])), 'final', INITIAL_TIME));
   await writeJson(
     join(groupPlan.runDirectory, 'checkpoint.json'),
     checkpoint({

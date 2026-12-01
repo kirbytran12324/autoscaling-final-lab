@@ -8,6 +8,7 @@ const {version: showdownVersion} =
   require('pokemon-showdown/package.json');
 const {simulateBattle, simulateBattleReplay} = require('./battle');
 const {createBattleAdmission, SimulatorBusyError} = require('./battle-admission');
+const {RULES_VERSION} = require('./tournament/rules');
 const {
   getBaseSpecies,
   listBaseSpecies,
@@ -179,6 +180,8 @@ async function handleBattle(request, response, runSimulation, simulate) {
     seed: [...input.seed],
     simulatorVersion: `pokemon-showdown@${showdownVersion}`,
     protocolHash: result.protocolHash,
+    spectatorLogHashVersion: result.spectatorLogHashVersion,
+    spectatorLogHash: result.spectatorLogHash,
     servedBy: process.env.HOSTNAME || os.hostname(),
     durationMs: Number(
       (performance.now() - started).toFixed(3)
@@ -211,7 +214,7 @@ function createServer({
         }
         const body = await readJson(request);
         const input = validateBattleRequest(body);
-        if (body.rulesVersion !== 'metronome-singles-v1' ||
+        if (body.rulesVersion !== RULES_VERSION ||
             body.simulatorVersion !== `pokemon-showdown@${showdownVersion}` || input.maxTurns !== 100) {
           throw new RequestError(422, 'REPLAY_UNSUPPORTED', 'This rule or simulator version is not supported for replay');
         }
@@ -236,7 +239,7 @@ function createServer({
       ) {
         const ready =
           catalogStatus.speciesCount === 1025 &&
-          catalogStatus.metronomeMoveCount === 581 && admission.available;
+          catalogStatus.metronomeMoveCount === 581;
 
         sendJson(response, ready ? 200 : 503, {
           status: ready ? 'ready' : 'not-ready',

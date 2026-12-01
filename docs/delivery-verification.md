@@ -7,10 +7,9 @@ checks below migrates the application to AWS or provisions infrastructure.
 ## CI gates and exact images
 
 The reusable CI workflow tests all four Node packages on Ubuntu and Windows.
-Frontend builds run on both; browser controls and packaged container checks run
-on Linux. Every workflow job has a five-minute execution limit; jobs running in
-parallel and later image jobs have separate budgets, not one shared workflow
-deadline. Browser controls use the hosted Ubuntu runner's installed Google
+Frontend builds run on both platforms. Browser controls and packaged container
+checks run on Linux, with separate time budgets for the image and replay jobs.
+Browser controls use the hosted Ubuntu runner's installed Google
 Chrome, log its version, and have a one-minute limit per authentication mode.
 CI does not download a browser or install its system dependencies. A missing
 Chrome installation fails explicitly, with no installation fallback.
@@ -20,10 +19,17 @@ Local validation can opt into an already installed browser with
 `CONTROL_CHECK_BROWSER=chrome` or `msedge`; the default local Playwright browser
 setup remains a separate manual choice.
 
-Each of the five production images is built once, tested, and then
-pushed unchanged when publication is enabled. `verified-release-<attempt>`
-records their digests, source commit, workflow URL and attempt. Promote the
-recorded digest rather than rebuilding or relying on a reusable tag.
+Each of the five production images is built once as a Linux amd64 OCI archive
+for release. Read-only jobs load and test those archives. The production replay
+job loads the tested simulator, explorer API and web images and runs the real
+browser player against a completed run using generated test graphics and audio.
+It fails if the player attempts a request to an unexpected origin.
+
+Only the main-branch publishing job has package write access. It checks the
+archive checksum and manifest digest before copying the tested image to GHCR.
+An existing matching commit tag is reused. A different digest blocks release.
+`verified-release-<attempt>` records the published digests, source commit,
+workflow URL and attempt. Downstream promotion uses those exact digests.
 
 `AUTO_PROMOTE_DEV=true` enables development desired-state promotion on the main
 repository's `main` branch. A newer main commit makes an older release
@@ -49,7 +55,7 @@ terraform -chdir=infra/aws/lab fmt -check -recursive
 terraform -chdir=infra/aws/lab init -backend=false -lockfile=readonly -input=false
 terraform -chdir=infra/aws/lab validate -no-color
 terraform -chdir=infra/aws/lab test -no-color
-node --test infra/aws/tools/foundation-guards.test.mjs
+node --test 'infra/aws/tools/*.test.mjs'
 ```
 
 Initialization downloads the locked provider; it does not initialize a remote

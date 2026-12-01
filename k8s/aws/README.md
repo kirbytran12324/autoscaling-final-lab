@@ -103,13 +103,15 @@ kubectl kustomize <path-to-archive-copy>
 
 The restricted preview uses the existing `sample-32-002` archive. Render the
 separate one-shot import manifest with the source release commit and verified
-ECR handoff. Set `$releaseCommit` and `$awsAccount` to the reviewed values.
-The ServiceAccount name comes from `tournament_persistence.service_accounts.publisher`.
+ECR handoff. Set `$releaseCommit` and `$awsAccount` to the reviewed values and
+`$archiveSettings` to the `deployment.env` path printed by `aws-preview up`.
+For a manual overlay, use the reviewed `k8s/aws/archive/deployment.env` instead.
+Set `$publisherServiceAccount` from `tournament_persistence.service_accounts.publisher`.
 
 ```powershell
 python scripts/prepare-aws-archive-fixture.py --commit $releaseCommit `
-  --account $awsAccount --settings k8s/aws/archive/deployment.env `
-  --publisher-service-account metronome-publisher `
+  --account $awsAccount --settings $archiveSettings `
+  --publisher-service-account $publisherServiceAccount `
   --output .validation/aws-archive-fixture.json
 ```
 
@@ -138,7 +140,11 @@ On failure, inspect the Job logs before retrying. For the same reviewed
 fixture and target, keep the ConfigMap and published data, then replace only
 the terminated Job after diagnosing the failure. The importer verifies any
 accepted prefix and can resume it. To repeat the smoke test after a successful
-publication, read the existing archive directly.
+publication, read the existing archive directly. Export any logs you need
+before running preview shutdown. Shutdown accepts the completed, reviewed
+fixture resources during namespace cleanup and preserves the published archive.
+For a failed or partial import, explicitly review its remaining objects and
+logs before cleaning up those objects and retrying shutdown.
 
 ## Future live handoff
 

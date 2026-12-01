@@ -51,7 +51,7 @@ The paths in the following table are relative to the selected run directory.
 | `run-metadata.json` | Identifies the run, tournament seed, rule and dependency versions, mode, timestamps, and completion state | Atomic replacement |
 | `roster.json` | Immutable exact entrant order after mode selection and deterministic shuffle, including run identity, roster seed, and an integrity hash | Atomic create; never replace |
 | `results.jsonl` | Append-only authoritative record of accepted simulations | Append one newline-terminated record, then flush it before advancing the checkpoint |
-| `failures.jsonl` | Optional non-authoritative diagnostics for requests that exhausted all retry attempts | Append one newline-terminated record and flush it before marking the run failed when storage permits |
+| `failures.jsonl` | Optional non-authoritative diagnostics for terminal request failures | Append one newline-terminated record and flush it before marking the run failed when storage permits |
 | `checkpoint.json` | Records the current stage, round, and schedule position so normal resume is efficient | Atomic replacement |
 | `standings.json` | Derived provisional or final group standings and every tie-break value | Atomic replacement at a bounded periodic cadence during group play and after the complete final calculation |
 | `bracket.json` | Derived knockout positions, series simulations, and winners | Atomic replacement at knockout-round barriers |
@@ -162,12 +162,13 @@ Before appending a response, the runner validates that:
 - `simulatorVersion` is the expected pinned version;
 - `outcome`, `winnerSide`, and `winnerSpecies` are present and internally consistent;
 - `turns` and `termination` are valid for the fixed battle rules;
-- `protocolHash` is a 64-character SHA-256 value; and
+- `protocolHash` is a 64-character SHA-256 value;
+- `spectatorLogHashVersion` and `spectatorLogHash` are a version 1 SHA-256 digest pair when present; and
 - `servedBy` is a non-empty simulator process or Pod identifier.
 
-An invalid response, HTTP failure, application timeout, or stream failure is an operational error. The runner does not append it. It retries the same `matchId`, participants, and seed up to three times with exponential backoff, then marks the tournament failed.
+The simulator client retries a failed request with the same `matchId`, participants, and seed up to three times. Backoff includes jitter and honors `Retry-After` up to five seconds. If transport, timeout, or transient HTTP failures exhaust the budget, the runner drains in-flight successes, leaves the run `running`, and exits with code 75. Restart the runner with the same identity and state after the simulator recovers. New execution requires the supported `metronome-singles-v1` rule label.
 
-When those retries are exhausted, the runner appends one diagnostic record to
+When a terminal request failure exhausts retries, the runner appends one diagnostic record to
 `failures.jsonl` before replacing running metadata with failed metadata when
 storage permits. The record contains `runId`, `matchId`, `stage`, `round`, the
 complete request object, `failedAt`, and normalized error name, code, HTTP
@@ -251,6 +252,8 @@ For identical battle inputs and the same rule and simulator versions, these fiel
 
 `servedBy` and `durationMs` are operational observations and may differ between executions. A repeated `matchId` with identical deterministic fields is harmless and is not appended twice. A repeated `matchId` with conflicting inputs or deterministic fields is a reproducibility failure and stops the run.
 
+New results also preserve the version 1 SHA-256 digest of the UTF-8 spectator transcript. When both records include it, duplicate verification compares it. Older saved results can omit the digest and keep their original protocol hashes.
+
 ## Commit and recovery order
 
 For each accepted simulation, the runner:
@@ -272,9 +275,7 @@ On startup or restart, the state layer:
 For a running tournament, the tournament runner then generates the
 deterministic schedule, validates the canonical records against it, and only
 then reconciles checkpoint position and counts, recomputes standings, skips
-completed matches, and resends missing work. A `completed` or `failed` run is
-terminal read-only history: the state layer does not synthesize or rewrite its
-checkpoint, and a failed run is not implicitly resumed.
+completed matches, and resends missing work. Resuming a `completed` run verifies the canonical roster, checkpoint, result log, standings, and bracket before returning success. A `failed` run remains read-only terminal history.
 
 A crash before the result append causes the missing deterministic request to be sent again. A crash after the append but before the checkpoint update leaves the checkpoint behind, but the accepted `matchId` in `results.jsonl` prevents a duplicate result. A malformed or truncated persisted record is never silently discarded; automatic resume stops and preserves the PVC for diagnosis.
 
@@ -300,13 +301,9 @@ The other JSON state files use the same temporary-file, flush, and atomic-rename
 The canonical result records retain the participants, seed, rule version,
 simulator version, and deterministic result fields needed to reproduce a battle.
 The online report's **Watch replay** dialog now regenerates a selected `matchId`
-through the existing simulator and compares every deterministic result field,
-including `protocolHash`, before displaying a public spectator log with the
-pinned Showdown player. The comparison is shared with runner restart/resume
-validation; operational hostname and timing fields remain outside it.
+through the existing simulator and compares deterministic result fields, including `protocolHash`. For results with a stored version 1 spectator digest, the explorer also hashes the returned spectator transcript before displaying it. Historical runs retain result and protocol verification. Operational hostname and timing remain outside the comparison.
 
 Replay protocols are generated on demand and successful verified logs are held
 only in a bounded temporary API cache. They never replace `results.jsonl` as the
-tournament source of truth. The offline report and runner persistence contracts
-remain unchanged. See [Verified battle replays](battle-replays.md) for the flow
+tournament source of truth. See [Verified battle replays](battle-replays.md) for the flow
 and controls. This online enhancement is not a lab phase gate.

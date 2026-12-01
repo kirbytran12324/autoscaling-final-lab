@@ -3,6 +3,7 @@
 const sampleRosterConfiguration = require('../../config/sample_roster.json');
 const {initializeOrResumeRun, loadOrCreateRunRoster} = require('../runner-state');
 const {selectTournamentRoster, shuffleRoster} = require('../tournament');
+const {validateSupportedRulesVersion} = require('../tournament/rules');
 const {requireObject} = require('./common');
 const {buildRunRoster} = require('./roster');
 const {reconstructGroupStage} = require('./group-recovery');
@@ -98,6 +99,8 @@ async function planTournamentRun(options) {
 }
 
 async function runTournament(options) {
+  requireObject(options, 'Tournament runner options');
+  validateSupportedRulesVersion(options.identity?.rulesVersion);
   const onProgress = options.onProgress === undefined
     ? () => {}
     : options.onProgress;

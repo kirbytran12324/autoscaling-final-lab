@@ -4,8 +4,10 @@ const {randomUUID} = require('node:crypto');
 const sampleRosterConfiguration = require('../config/sample_roster.json');
 const {runTournament} = require('./runner');
 const {resolveRunDirectory} = require('./runner-state');
-const {createSimulatorClient} = require('./simulator-client');
+const {createSimulatorClient, isRetryableSimulatorFailure} = require('./simulator-client');
 const {selectTournamentRoster} = require('./tournament');
+const {validateSupportedRulesVersion} = require('./tournament/rules');
+const {SIMULATOR_UNAVAILABLE_EXIT_CODE} = require('./runner/constants');
 const {startStatusServer} = require('./runner/status-server');
 const {validateRunIdentity} = require('./state/contracts');
 
@@ -72,6 +74,7 @@ function parseRuntimeConfiguration(env) {
   const backend = env.TOURNAMENT_STORAGE_BACKEND || 'filesystem';
   if (!['filesystem', 'dynamodb'].includes(backend)) throw new TypeError('Invalid TOURNAMENT_STORAGE_BACKEND');
   const identity = parseIdentityConfiguration(env);
+  validateSupportedRulesVersion(identity.rulesVersion);
   const simulatorBaseUrl = requiredEnvironment(env, 'SIMULATOR_BASE_URL');
 
   let simulatorUrl;
@@ -246,6 +249,10 @@ async function runCli(options = {}) {
     );
     return 1;
   } catch (error) {
+    if (isRetryableSimulatorFailure(error)) {
+      stderr(`Tournament interrupted by simulator unavailability: ${error.message}. Accepted results preserved for recovery.`);
+      return SIMULATOR_UNAVAILABLE_EXIT_CODE;
+    }
     stderr(`Tournament failed: ${error.message}`);
     return 1;
   } finally {

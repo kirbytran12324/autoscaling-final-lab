@@ -4,6 +4,7 @@ const {createReadStream} = require('node:fs');
 
 const {open} = require('node:fs/promises');
 const {haveSameDeterministicResult} = require('../deterministic-result');
+const {validateSpectatorLogDigest} = require('../replay-integrity');
 const {DETERMINISTIC_RESULT_FIELDS} = require('./constants');
 const {serializeJsonLine} = require('./json-files');
 
@@ -30,6 +31,7 @@ function buildCompletedMatchIndex(records) {
         );
       }
     }
+    validateSpectatorLogDigest(record);
 
     if (typeof record.matchId !== 'string' || record.matchId.trim() === '') {
       throw new TypeError(

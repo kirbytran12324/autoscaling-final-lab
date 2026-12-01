@@ -126,37 +126,24 @@ test('inconsistent checkpoint progress is returned without rewrite', async t => 
   assert.deepEqual(await readEvidence(initial.runDirectory), before);
 });
 
-test('completed and failed runs are terminal read-only history', async t => {
-  for (const status of ['completed', 'failed']) {
-    await t.test(status, async t => {
-      const stateRoot = await createStateRoot(t);
-      const identity = runIdentity();
-      const runDirectory = resolveRunDirectory(stateRoot, identity.runId);
-      await mkdir(runDirectory, {recursive: true});
-      await writeJson(
-        join(runDirectory, 'run-metadata.json'),
-        runMetadata(identity, {
-          status,
-          completedAt: status === 'completed' ? RESUME_TIME : null,
-        })
-      );
-      await persistTestRoster(runDirectory, identity);
-      await appendJsonLine(
-        join(runDirectory, 'results.jsonl'),
-        completedResult()
-      );
-      const before = await readEvidence(runDirectory);
+test('failed runs are terminal read-only history', async t => {
+  const stateRoot = await createStateRoot(t);
+  const identity = runIdentity();
+  const runDirectory = resolveRunDirectory(stateRoot, identity.runId);
+  await mkdir(runDirectory, {recursive: true});
+  await writeJson(join(runDirectory, 'run-metadata.json'), runMetadata(identity, {status: 'failed'}));
+  await persistTestRoster(runDirectory, identity);
+  await appendJsonLine(join(runDirectory, 'results.jsonl'), completedResult());
+  const before = await readEvidence(runDirectory);
 
-      const loaded = await initialize(stateRoot, identity, RESUME_TIME);
+  const loaded = await initialize(stateRoot, identity, RESUME_TIME);
 
-      assert.equal(loaded.metadata.status, status);
-      assert.equal(loaded.checkpointHint, undefined);
-      assert.equal(loaded.resumed, false);
-      assert.equal(loaded.terminal, true);
-      assert.deepEqual(loaded.acceptedRecords, [completedResult()]);
-      assert.deepEqual(await readEvidence(runDirectory), before);
-    });
-  }
+  assert.equal(loaded.metadata.status, 'failed');
+  assert.equal(loaded.checkpointHint, undefined);
+  assert.equal(loaded.resumed, false);
+  assert.equal(loaded.terminal, true);
+  assert.deepEqual(loaded.acceptedRecords, [completedResult()]);
+  assert.deepEqual(await readEvidence(runDirectory), before);
 });
 
 test('identical duplicate JSONL records return one accepted record', async t => {

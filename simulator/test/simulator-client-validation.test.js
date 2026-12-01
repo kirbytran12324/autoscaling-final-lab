@@ -35,6 +35,16 @@ test('validateBattleResult returns valid win and tie results', () => {
   );
 });
 
+test('spectator log digest fields are optional together and require the supported version', () => {
+  const request = battleRequest();
+  for (const fields of [{spectatorLogHashVersion: 1}, {spectatorLogHash: 'a'.repeat(64)},
+    {spectatorLogHashVersion: 2, spectatorLogHash: 'a'.repeat(64)}]) {
+    assert.throws(() => validateBattleResult(request, battleResult(fields), SIMULATOR_VERSION), /spectator log digest/i);
+  }
+  assert.doesNotThrow(() => validateBattleResult(request,
+    battleResult({spectatorLogHashVersion: 1, spectatorLogHash: 'a'.repeat(64)}), SIMULATOR_VERSION));
+});
+
 test('validation requires request and result to be non-array objects', () => {
   for (const request of [null, [], 'request']) {
     assert.throws(

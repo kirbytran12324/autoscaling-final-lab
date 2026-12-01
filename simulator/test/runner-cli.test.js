@@ -7,6 +7,8 @@ const {
   parseRuntimeConfiguration,
   runCli,
 } = require('../src/runner-cli');
+const {RULES_VERSION} = require('../src/tournament/rules');
+const {SIMULATOR_UNAVAILABLE_EXIT_CODE} = require('../src/runner/constants');
 
 function validEnvironment(overrides = {}) {
   return {
@@ -16,7 +18,7 @@ function validEnvironment(overrides = {}) {
     TOURNAMENT_STATE_ROOT: '/state',
     SIMULATOR_BASE_URL: 'http://simulator.default.svc:3000',
     RUNNER_CONCURRENCY: '4',
-    RULES_VERSION: 'rules-v1',
+    RULES_VERSION,
     SIMULATOR_VERSION: 'pokemon-showdown@0.11.11',
     SIMULATOR_IMAGE: 'metronome-simulator:phase-5',
     ...overrides,
@@ -34,7 +36,7 @@ test('parseRuntimeConfiguration returns the runner and client contract', () => {
       runId: 'sample-2026-09-11',
       mode: 'sample',
       tournamentSeed: 'phase-5-seed',
-      rulesVersion: 'rules-v1',
+      rulesVersion: RULES_VERSION,
       simulatorVersion: 'pokemon-showdown@0.11.11',
       simulatorImage: 'metronome-simulator:phase-5',
       runnerConcurrency: 4,
@@ -52,6 +54,7 @@ test('runtime configuration rejects missing and invalid required values', () => 
 
   for (const [name, value, pattern] of [
     ['TOURNAMENT_MODE', 'preview', /TOURNAMENT_MODE/],
+    ['RULES_VERSION', 'future-rules-v2', /RULES_VERSION/],
     ['TOURNAMENT_RUN_ID', '../escape', /runId.*DNS-style/i],
     ['SIMULATOR_BASE_URL', 'simulator:3000', /valid HTTP/],
     ['RUNNER_CONCURRENCY', '0', /positive integer/],
@@ -185,4 +188,15 @@ test('invalid CLI configuration exits before creating dependencies', async () =>
 
   assert.equal(exitCode, 1);
   assert.match(errors[0], /SIMULATOR_IMAGE is required/i);
+});
+
+test('CLI reports temporary simulator exhaustion with a resumable exit code', async () => {
+  const errors = [];
+  const exitCode = await runCli({env: validEnvironment(), args: [], stdout() {},
+    stderr: message => errors.push(message), createSimulatorClientImpl: () => ({}),
+    async runTournamentImpl() {
+      throw Object.assign(new Error('transport unavailable'), {code: 'SIMULATOR_RETRIES_EXHAUSTED', retryable: true});
+    }});
+  assert.equal(exitCode, SIMULATOR_UNAVAILABLE_EXIT_CODE);
+  assert.match(errors[0], /preserved for recovery/i);
 });

@@ -1,10 +1,9 @@
 # Azure deployment reference
 
-Use this after the corresponding checkpoint in the [learning plan](azure-learning-plan.md).
-These are reference instructions, not an instruction to run every step at once.
-The repository changes do not create cloud resources. Commands below use
-PowerShell from the repository root; Azure CLI, Docker, kubectl, Git, Python,
-and Node 24 are prerequisites. Use WSL/Bash for the existing evidence scripts.
+Use this manual AKS and ACR reference after the corresponding checkpoint in
+the [learning plan](azure-learning-plan.md). Use PowerShell from the repository
+root with Azure CLI, kubectl, Git, and Python. Run the existing evidence scripts
+in Bash. AWS Terraform remains the repository's primary infrastructure path.
 
 ## What changes when leaving the local cluster
 
@@ -51,30 +50,42 @@ The starting instructions use a registry with ordinary RBAC permissions.
 If choosing ACR's ABAC repository-permission mode, follow its supported role
 assignment workflow rather than assuming `--attach-acr` is sufficient.
 
-## Build and deliver one committed revision
+## Promote a verified release by digest
 
-Commit the revision you intend to deploy and run tests first. SHA tags identify
-code; never reuse that tag for different uncommitted content. Start Docker's
-Linux engine before building. The API build context is the repository root.
+Select the commit, run ID, and attempt of a successful main-branch **Publish
+Verified Images** workflow. Download its `verified-release-*` artifact to
+`.validation/release.json`. Prepare the overlay from that release record before
+copying any images. Use a new directory for each reviewed release plan.
 
 ```powershell
-$labRevision = git rev-parse HEAD
-az acr login --name $labRegistry
-docker build -t "${labLoginServer}/metronome-simulator:${labRevision}" simulator
-docker build -f explorer-api/Dockerfile -t "${labLoginServer}/metronome-explorer-api:${labRevision}" .
-docker build -t "${labLoginServer}/metronome-explorer-web:${labRevision}" explorer-web
-docker build -t "${labLoginServer}/metronome-load-test:${labRevision}" load-test
+$labRevision = '<reviewed-release-commit>'
+$labReleaseRun = '<reviewed-workflow-run-id>'
+$labReleaseAttempt = '<reviewed-workflow-attempt>'
+$labReleaseRecord = '.validation/release.json'
+$labReleaseDirectory = ".validation/azure-$labRevision"
+$labReplayAssetBaseUrl = 'https://<storage-account>.blob.core.windows.net/replay-assets/c0f6bfc-2026-10-05/'
+python scripts/prepare-azure.py --registry $labLoginServer --release-record $labReleaseRecord `
+  --commit $labRevision --run $labReleaseRun --attempt $labReleaseAttempt `
+  --asset-base-url $labReplayAssetBaseUrl --output $labReleaseDirectory
+if ($LASTEXITCODE -ne 0) { throw 'Invalid release or overlay inputs' }
+$labAzureDirectory = "$labReleaseDirectory/k8s/azure"
+
+$labRelease = Get-Content -Raw $labReleaseRecord | ConvertFrom-Json
 foreach ($component in @('simulator','explorer-api','explorer-web','load-test')) {
-  docker push "${labLoginServer}/metronome-${component}:${labRevision}"
-  if ($LASTEXITCODE -ne 0) { throw "Image push failed: $component" }
+  $source = $labRelease.images.$component
+  $tag = "metronome-${component}:${labRevision}"
+  $expectedDigest = $source.Split('@')[1]
+  az acr import --name $labRegistry --source $source --image $tag
+  $actualDigest = az acr manifest show-metadata --registry $labRegistry --name $tag --query digest -o tsv
+  if ($LASTEXITCODE -ne 0 -or $actualDigest -ne $expectedDigest) { throw "Unverified ACR digest: $component" }
 }
 ```
 
-After the CI lesson, the main-branch release also publishes these four images
-to GHCR with the full commit SHA. Public GHCR images can be imported to ACR;
-private sources need their documented authentication flow. Keep the deployed
-image and runner's `SIMULATOR_IMAGE` provenance identical. The runner overlay
-derives that environment value from the rendered image automatically.
+For a private GHCR source, use the registry's supported ACR import
+authentication. A retry can reuse a pre-existing ACR tag once its digest is
+verified. Stop on a mismatch and review the repository before deployment. The
+runner overlay derives `SIMULATOR_IMAGE` from its rendered digest reference.
+[ACR import by digest](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-import-images).
 
 ## Create the small AKS cluster
 
@@ -85,7 +96,7 @@ production recommendation. Check quota and pricing for the selected region
 and SKU before running it.
 
 ```powershell
-az aks create --resource-group $labGroup --name $labCluster --tier free --node-count 2 --node-vm-size Standard_D4s_v5 --enable-managed-identity --attach-acr $labRegistry --network-plugin azure --network-plugin-mode overlay --generate-ssh-keys
+az aks create --resource-group $labGroup --name $labCluster --tier free --node-count 2 --node-vm-size Standard_D4s_v5 --os-sku AzureLinux3 --enable-managed-identity --attach-acr $labRegistry --network-plugin azure --network-plugin-mode overlay --generate-ssh-keys
 az aks get-credentials --resource-group $labGroup --name $labCluster
 kubectl config current-context
 kubectl get nodes -o wide
@@ -101,16 +112,10 @@ addon. VPA is not required for the first cloud deployment.
 
 ## Prepare, render, then deploy
 
-First inspect the checked-in reference overlays yourself. They contain obvious
-registry and revision placeholders. The helper prepares a new copy of the
-manifest tree so a release can be reviewed without changing local-lab files.
-Use a fresh output directory for each preparation; it refuses overwrites.
+Use the prepared overlay and confirm its images match the verified ACR digests
+before the server-side dry run. Keep the previous verified overlay for rollback.
 
 ```powershell
-$labReleaseDirectory = ".validation/azure-$labRevision"
-$labReplayAssetBaseUrl = 'https://<storage-account>.blob.core.windows.net/replay-assets/c0f6bfc-2026-10-05/'
-python scripts/prepare-azure.py --registry $labLoginServer --image-tag $labRevision --asset-base-url $labReplayAssetBaseUrl --output $labReleaseDirectory
-$labAzureDirectory = "$labReleaseDirectory/k8s/azure"
 kubectl kustomize "$labAzureDirectory/app"
 kubectl apply --dry-run=server -k "$labAzureDirectory/app"
 kubectl diff -k "$labAzureDirectory/app"
@@ -182,7 +187,7 @@ subsequent export. Delete only the completed Job so its Pods release the RWOP
 mount, then attach the read-only export Pod. Keep the PVC.
 
 ```powershell
-kubectl -n metronome-azure delete job tournament-runner --wait=true
+kubectl -n metronome-azure delete job tournament-runner --cascade=foreground --wait=true
 kubectl apply -k "$labAzureDirectory/export"
 kubectl -n metronome-azure wait --for=condition=Ready pod/state-export --timeout=300s
 New-Item -ItemType Directory -Path .validation/cloud-export/runs -Force

@@ -23,6 +23,7 @@ test('Job holds one writer, immutable configured image, hardened container, and 
   assert.equal(job.spec.template.spec.containers[0].image, config.image);
   assert.equal(job.spec.template.spec.containers[0].env.find(e => e.name === 'RUNNER_STATUS_TOKEN').valueFrom.secretKeyRef.name, config.secretName);
   const publish = buildJob(input, config, 'publish');
+  assert.equal(publish.spec.suspend, true);
   assert.equal(publish.spec.template.spec.volumes[0].persistentVolumeClaim.readOnly, true);
   assert.equal(publish.spec.template.spec.containers[0].env.some(e => e.name === 'RUNNER_STATUS_TOKEN'), false);
 });
@@ -97,6 +98,64 @@ test('failed Job stays failed, explicit release preserves registry and opens nex
   assert.equal(await kube.get('configmaps', SLOT), null);
   assert.equal((await manager.status(input.runId)).phase, 'failed');
   assert.equal((await manager.create({...input, runId: 'next'})).runId, 'next');
+});
+
+test('a transport-exhausted runner resumes with the same identity after its old Job drains', async () => {
+  const kube = new FakeKube(), manager = new RunManager(kube, config, offline);
+  await manager.create(input);
+  const firstName = jobName(input.runId);
+  await kube.create('pods', {metadata: {name: 'last-runner-pod', labels: {'job-name': firstName}},
+    status: {phase: 'Failed', containerStatuses: [{name: 'runner', state: {terminated: {exitCode: 75}}}]}});
+  await kube.condition(firstName, 'Failed');
+  await manager.reconcile();
+  assert.equal((await manager.status(input.runId)).phase, 'paused');
+  await assert.rejects(manager.action(input.runId, 'resume'), {code: 'RUNNER_DRAINING'});
+  const resumed = await manager.action(input.runId, 'resume');
+  assert.equal(resumed.jobName, jobName(input.runId, 'runner', 2));
+  const replacement = await kube.get('jobs', resumed.jobName);
+  assert.equal(replacement.spec.suspend, false);
+  const settings = replacement.spec.template.spec.containers[0].env;
+  assert.equal(settings.find(item => item.name === 'TOURNAMENT_RUN_ID').value, input.runId);
+  assert.equal(settings.find(item => item.name === 'TOURNAMENT_SEED').value, input.seed);
+  assert.equal(await kube.get('jobs', firstName), null);
+});
+
+test('a delayed publisher create cannot run after slot drain and handoff to another run', async t => {
+  const kube = new FakeKube();
+  const stale = new RunManager(kube, config, offline), current = new RunManager(kube, config, offline);
+  await stale.create(input);
+  await kube.condition(jobName(input.runId), 'Complete');
+  await current.reconcile();
+  const oldSlot = await kube.get('configmaps', SLOT);
+  const oldName = jobName(input.runId, 'publish');
+  const {promise: waiting, resolve: advance} = Promise.withResolvers();
+  const {promise: releaseCreate, resolve: unpause} = Promise.withResolvers();
+  const create = kube.create.bind(kube);
+  let held = false;
+  t.mock.method(kube, 'create', async (kind, body) => {
+    if (!held && kind === 'jobs' && body.metadata.name === oldName) {
+      held = true;
+      advance();
+      await releaseCreate;
+    }
+    return create(kind, body);
+  });
+  const outdated = stale.reconcile();
+  try {
+    await waiting;
+    await current.reconcile();
+    assert.equal((await kube.get('jobs', oldName)).spec.suspend, false);
+    await kube.condition(oldName, 'Complete');
+    await current.reconcile();
+    await current.reconcile();
+    await current.reconcile();
+    await current.create({...input, runId: 'other-run'});
+  } finally { unpause(); }
+  await outdated;
+  const orphan = await kube.get('jobs', oldName);
+  assert.equal(orphan.spec.suspend, true);
+  assert.equal(orphan.metadata.ownerReferences[0].uid, oldSlot.metadata.uid);
+  assert.notEqual(orphan.metadata.ownerReferences[0].uid, (await kube.get('configmaps', SLOT)).metadata.uid);
 });
 
 test('status rejects stale snapshot for a different tournament and never discloses tokens/config', async () => {

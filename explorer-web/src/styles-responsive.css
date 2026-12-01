@@ -11,7 +11,7 @@
   grid-template-columns:repeat(3,minmax(0,1fr))
 }
 .explorer-layout {
-  grid-template-columns:1fr
+  grid-template-columns:minmax(0,1fr)
 }
 .record-detail {
   position:static
@@ -71,11 +71,18 @@
   align-items:stretch
 }
 .table-toolbar>* {
-  flex:1 1 130px
+  flex:1 1 130px;
+  min-width:0
+}
+.table-toolbar input,.table-toolbar select {
+  max-width:100%
 }
 .table-toolbar .pager {
   flex:1 0 100%;
   justify-content:space-between
+}
+.table-toolbar .pager span {
+  min-width:0
 }
 .table-toolbar output {
   margin-left:0
@@ -269,6 +276,7 @@
 .replay-dialog { width: min(1180px, calc(100vw - 32px)); max-width: none; max-height: calc(100dvh - 32px); padding: 0; border: 1px solid #b6c8c1; border-radius: 14px; color: #163a30; background: #f8fbf9; box-shadow: 0 24px 100px #062c3066; }
 .replay-dialog::backdrop { background: #062c30b3; }
 .replay-dialog-header { display: flex; align-items: start; justify-content: space-between; gap: 16px; padding: 20px 24px; }
+.replay-dialog-header > div { min-width: 0; overflow-wrap: anywhere; }
 .replay-dialog-header h2 { font-size: 24px; margin: 4px 0; }
 .replay-dialog-header p { margin: 4px 0; }
 .replay-dialog-header button { flex-shrink: 0; border: 1px solid #a9bdb3; border-radius: 6px; padding: 8px 12px; background: white; color: #163a30; font: inherit; cursor: pointer; }

@@ -8,6 +8,7 @@ const {MATCH_SORTS, MATCH_ID_PATTERN, RUN_ID_PATTERN, SORT_DIRECTIONS, validateM
 const {encodeCursor, decodeCursor} = require('./store/cursors');
 
 class FilesystemArtifactStore extends RunCache {
+  async listRunPage(...args) { return catalog.listRunPage.apply(this, args); }
   async listRuns(...args) { return catalog.listRuns.apply(this, args); }
   async getRun(...args) { return catalog.getRun.apply(this, args); }
   async getBracket(...args) { return catalog.getBracket.apply(this, args); }

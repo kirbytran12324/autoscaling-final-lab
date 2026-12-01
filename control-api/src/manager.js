@@ -2,13 +2,15 @@
 const {isDeepStrictEqual} = require('node:util');
 const {ControlError} = require('./errors');
 const {validateInput} = require('./config');
-const {buildJob, jobName} = require('./jobs');
+const {buildJob, jobName, slotOwner, SLOT} = require('./jobs');
 
-const SLOT = 'metronome-runner-slot';
 const SELECTOR = 'app.kubernetes.io/managed-by=metronome-control';
 const recordName = id => `mt-run-${id}`;
 const decode = object => object ? JSON.parse(object.data.record) : null;
 const terminal = (job, type) => job?.status?.conditions?.some(condition => condition.type === type && condition.status === 'True');
+const runnerJobName = record => jobName(record.input.runId, 'runner', record.runnerAttempt || 1);
+// The runner CLI exits with 75 when its simulator transport retry budget is exhausted.
+const SIMULATOR_UNAVAILABLE = 75;
 
 class RunManager {
   constructor(kube, config, {fetchImpl = fetch} = {}) {
@@ -38,7 +40,7 @@ class RunManager {
     }
     // Creation of this one name is the atomic admission operation, including
     // across API restarts. Its payload recovers a crash before registry creation.
-    const record = {input, phase: 'pending', desired: 'running', publisherAttempt: 1,
+    const record = {input, phase: 'pending', desired: 'running', runnerAttempt: 1, publisherAttempt: 1,
       createdAt: new Date().toISOString(), config: {
         namespace: this.config.namespace, image: this.config.image,
         stateClaim: this.config.stateClaim, archiveClaim: this.config.archiveClaim,
@@ -62,15 +64,69 @@ class RunManager {
     return this.status(input.runId);
   }
   async ensure(kind, name, body) {
-    const existing = await this.kube.get(kind, name);
-    if (existing) {
-      if (existing.metadata.labels?.['app.kubernetes.io/managed-by'] !== 'metronome-control') {
-        throw new ControlError(409, 'RESOURCE_CONFLICT', 'A resource with this name is not managed by the control service.');
+    let existing = await this.kube.get(kind, name);
+    if (!existing) {
+      try { return await this.kube.create(kind, body); }
+      catch (error) {
+        if (error.status !== 409) throw error;
+        existing = await this.kube.get(kind, name);
+        if (!existing) throw error;
       }
-      return existing;
     }
-    try { return await this.kube.create(kind, body); }
-    catch (error) { if (error.status !== 409) throw error; return this.kube.get(kind, name); }
+    if (existing.metadata.labels?.['app.kubernetes.io/managed-by'] !== 'metronome-control') {
+      throw new ControlError(409, 'RESOURCE_CONFLICT', 'A resource with this name is not managed by the control service.');
+    }
+    return existing;
+  }
+  async ensureRecord(slot, reserved) {
+    const {draining, ...record} = reserved;
+    const slotUid = slot.metadata.uid;
+    const name = recordName(record.input.runId);
+    const object = draining ? (await this.read(record.input.runId)).object : await this.ensure('configmaps', name,
+      this.resource(name, {...record, slotUid}));
+    const saved = decode(object);
+    if ((saved.slotUid && saved.slotUid !== slotUid) || saved.createdAt !== record.createdAt ||
+        !isDeepStrictEqual(saved.input, record.input) || !isDeepStrictEqual(saved.config, record.config)) {
+      throw new ControlError(409, 'RESOURCE_CONFLICT', 'The saved run does not belong to the runner slot.');
+    }
+    // Reservations made by older versions have no slot UID in the registry.
+    return saved.slotUid ? object : this.update(object, {slotUid});
+  }
+  async ownsSlot(slot, object) {
+    const latest = await this.kube.get('configmaps', object.metadata.name);
+    if (latest?.metadata.resourceVersion !== object.metadata.resourceVersion) return false;
+    const active = await this.kube.get('configmaps', SLOT);
+    return active?.metadata.uid === slot.metadata.uid && active.metadata.resourceVersion === slot.metadata.resourceVersion &&
+      !active.metadata.deletionTimestamp && !decode(active).draining;
+  }
+  assertJobOwner(job, slot, record, kind) {
+    const labels = job.metadata.labels || {};
+    const uid = slot.metadata.uid;
+    const owners = job.metadata.ownerReferences || [];
+    const legacy = !labels['metronome.slot-uid'] && owners.length === 0;
+    if (!['runner', 'publish'].includes(kind) || labels['app.kubernetes.io/managed-by'] !== 'metronome-control' ||
+        labels['metronome.run-id'] !== record.input.runId ||
+        labels['metronome.kind'] !== kind || job.spec.template.spec.containers[0]?.image !== record.config.image ||
+        (!legacy && (labels['metronome.slot-uid'] !== uid || owners.length !== 1 ||
+          !Object.entries(slotOwner(uid)).every(([key, value]) => owners[0][key] === value)))) {
+      throw new ControlError(409, 'RESOURCE_CONFLICT', 'The Job does not belong to the runner slot.');
+    }
+  }
+  async ensureJob(slot, object, kind, attempt, suspended) {
+    const record = decode(object);
+    if (!await this.ownsSlot(slot, object)) return null;
+    const body = buildJob(record.input, record.config, kind, attempt, slot.metadata.uid);
+    let job = await this.ensure('jobs', body.metadata.name, body);
+    this.assertJobOwner(job, slot, record, kind);
+    if (job.metadata.deletionTimestamp) return null;
+    // Job creation and admission are separate Kubernetes writes. A stale
+    // creator can leave a suspended Job, but can't start it after slot drain.
+    if (Boolean(job.spec.suspend) !== suspended) {
+      if (!await this.ownsSlot(slot, object)) return null;
+      job = await this.kube.patch('jobs', job.metadata.name,
+        {metadata: {resourceVersion: job.metadata.resourceVersion}, spec: {suspend: suspended}});
+    }
+    return job;
   }
   async pods(name) {
     return (await this.kube.list('pods', `job-name=${name}`)).items || [];
@@ -84,6 +140,29 @@ class RunManager {
     return (await this.pods(name)).length === 0;
   }
   async release(slot) { await this.kube.delete('configmaps', SLOT, slot.metadata); }
+  async drainSlot(slot, record) {
+    // Mark draining before checking for absent Jobs. An older worker that
+    // observes ownership before this mark must already have created its Job.
+    if (!decode(slot).draining) slot = await this.update(slot, {draining: true});
+    const selector = `metronome.slot-uid=${slot.metadata.uid}`;
+    const owned = (await this.kube.list('jobs', selector)).items || [];
+    const jobs = new Map(owned.map(job => [job.metadata.name, job]));
+    const names = [[runnerJobName(record), 'runner'], [jobName(record.input.runId, 'publish', record.publisherAttempt), 'publish']];
+    for (const [name, kind] of names) {
+      const job = jobs.get(name) || await this.kube.get('jobs', name);
+      if (job) {
+        this.assertJobOwner(job, slot, record, kind);
+        jobs.set(name, job);
+      }
+    }
+    for (const [name, job] of jobs) {
+      this.assertJobOwner(job, slot, record, job.metadata.labels?.['metronome.kind']);
+      await this.drainedJob(name, job);
+    }
+    if (jobs.size || (await this.kube.list('pods', selector)).items?.length) return;
+    for (const [name] of names) if ((await this.pods(name)).length) return;
+    await this.release(slot);
+  }
   async logsFor(name) {
     const pods = await this.pods(name);
     const pod = pods.sort((a, b) => (b.metadata.creationTimestamp || '').localeCompare(a.metadata.creationTimestamp || ''))[0];
@@ -101,33 +180,33 @@ class RunManager {
     if (!slot) return;
     const reserved = decode(slot);
     const id = reserved.input.runId;
-    let object = await this.ensure('configmaps', recordName(id), this.resource(recordName(id), reserved));
+    let object = await this.ensureRecord(slot, reserved);
     let record = decode(object);
     const set = async changes => { object = await this.update(object, changes); record = decode(object); };
-    const runnerName = jobName(id);
+    const runnerName = runnerJobName(record);
     let runner = await this.kube.get('jobs', runnerName);
-    if (record.phase === 'completed') {
-      const pubName = jobName(id, 'publish', record.publisherAttempt);
-      if (await this.drainedJob(pubName, await this.kube.get('jobs', pubName))) await this.release(slot);
-      return;
-    }
-    if (record.desired === 'released') {
-      if (await this.drainedJob(runnerName, runner)) await this.release(slot);
-      return;
-    }
-    if (record.phase === 'failed' || record.phase === 'publication-failed') return;
+    if (record.phase === 'completed' || record.desired === 'released') return this.drainSlot(slot, record);
+    if (reserved.draining || record.interrupted || record.phase === 'failed' || record.phase === 'publication-failed') return;
+    if (runner) this.assertJobOwner(runner, slot, record, 'runner');
     if (terminal(runner, 'Complete')) {
       await set({phase: 'publishing', runnerLogs: await this.logsFor(runnerName)});
     } else if (terminal(runner, 'Failed')) {
-      await set({phase: 'failed', runnerLogs: await this.logsFor(runnerName),
-        error: 'Runner Job failed. Inspect logs; persisted tournament failure and Pod failure may require different recovery.'});
+      const pods = await this.pods(runnerName);
+      const last = pods.flatMap(pod => (pod.status?.containerStatuses || [])
+        .filter(container => container.name === 'runner' && container.state?.terminated)
+        .map(container => container.state.terminated))
+        .sort((a, b) => (b.finishedAt || '').localeCompare(a.finishedAt || ''))[0];
+      const interrupted = last?.exitCode === SIMULATOR_UNAVAILABLE;
+      await set({phase: interrupted ? 'paused' : 'failed', interrupted, runnerLogs: await this.logsFor(runnerName),
+        error: interrupted ? 'Simulator unavailable. Resume to continue from accepted results.' :
+          'Runner Job failed. Inspect logs; persisted tournament failure and Pod failure may require different recovery.'});
       return;
     }
     if (record.phase === 'publishing') {
       if (!await this.drainedJob(runnerName, runner)) return;
       const pubName = jobName(id, 'publish', record.publisherAttempt);
-      const publisher = await this.ensure('jobs', pubName,
-        buildJob(record.input, record.config, 'publish', record.publisherAttempt));
+      const publisher = await this.ensureJob(slot, object, 'publish', record.publisherAttempt, false);
+      if (!publisher) return;
       if (terminal(publisher, 'Complete')) {
         const publisherLogs = await this.logsFor(pubName);
         let progress = record.progress;
@@ -144,10 +223,9 @@ class RunManager {
         publisherLogs: await this.logsFor(pubName), error: 'Tournament finished, but archive publication failed. Publication can be retried.'});
       return;
     }
-    runner = await this.ensure('jobs', runnerName, buildJob(record.input, record.config));
     const suspended = record.desired === 'paused';
-    if (Boolean(runner.spec.suspend) !== suspended) await this.kube.patch('jobs', runnerName,
-      {metadata: {resourceVersion: runner.metadata.resourceVersion}, spec: {suspend: suspended}});
+    runner = await this.ensureJob(slot, object, 'runner', record.runnerAttempt || 1, suspended);
+    if (!runner) return;
     const pods = await this.pods(runnerName);
     const active = pods.some(p => !['Succeeded', 'Failed'].includes(p.status?.phase));
     let phase = suspended ? (active ? 'pausing' : 'paused') : (active ? 'running' : 'pending');
@@ -170,7 +248,7 @@ class RunManager {
     const {record} = await this.read(id);
     const live = ['running', 'pausing', 'resuming'].includes(record.phase) ? await this.snapshot(id) : null;
     return {...record.input, phase: record.phase, createdAt: record.createdAt,
-      error: record.error || null, jobName: jobName(id), progress: live?.checkpoint || record.progress || null,
+      error: record.error || null, jobName: runnerJobName(record), progress: live?.checkpoint || record.progress || null,
       snapshot: live, archiveReady: record.phase === 'completed'};
   }
   async list() {
@@ -182,17 +260,29 @@ class RunManager {
   }
   async action(id, action) {
     const slot = await this.kube.get('configmaps', SLOT);
-    if (decode(slot)?.input.runId !== id) throw new ControlError(409, 'RUN_NOT_ACTIVE', 'This run does not own the runner.');
+    if (decode(slot)?.input.runId !== id || decode(slot).draining) throw new ControlError(409, 'RUN_NOT_ACTIVE', 'This run does not own the runner.');
     const {object, record} = await this.read(id);
+    if (record.slotUid && record.slotUid !== slot.metadata.uid) throw new ControlError(409, 'RUN_NOT_ACTIVE', 'This run does not own the runner.');
     if (['pause', 'resume'].includes(action)) {
       if (!['pending', 'running', 'pausing', 'paused', 'resuming'].includes(record.phase)) {
         throw new ControlError(409, 'INVALID_TRANSITION', 'Only an unfinished tournament can be paused or resumed.');
       }
-      await this.update(object, {desired: action === 'pause' ? 'paused' : 'running'});
+      if (action === 'resume' && record.interrupted) {
+        const name = runnerJobName(record);
+        const job = await this.kube.get('jobs', name);
+        if (job) this.assertJobOwner(job, slot, record, 'runner');
+        if (!await this.drainedJob(name, job)) {
+          throw new ControlError(409, 'RUNNER_DRAINING', 'Previous runner is being removed. Retry after its Pods terminate.');
+        }
+        await this.update(object, {desired: 'running', phase: 'resuming', interrupted: false,
+          runnerAttempt: (record.runnerAttempt || 1) + 1, error: null});
+      } else await this.update(object, {desired: action === 'pause' ? 'paused' : 'running'});
     } else if (action === 'retry-publication') {
       if (record.phase !== 'publication-failed') throw new ControlError(409, 'INVALID_TRANSITION', 'Publication has not failed.');
       const name = jobName(id, 'publish', record.publisherAttempt);
-      if (!await this.drainedJob(name, await this.kube.get('jobs', name))) {
+      const job = await this.kube.get('jobs', name);
+      if (job) this.assertJobOwner(job, slot, record, 'publish');
+      if (!await this.drainedJob(name, job)) {
         throw new ControlError(409, 'PUBLICATION_DRAINING', 'Previous publisher is being removed. Retry after its Pods terminate.');
       }
       await this.update(object, {phase: 'publishing', publisherAttempt: record.publisherAttempt + 1, error: null});
@@ -206,7 +296,7 @@ class RunManager {
   async logs(id) {
     const {record} = await this.read(id);
     const publisher = ['publishing', 'publication-failed', 'completed'].includes(record.phase);
-    const current = await this.logsFor(publisher ? jobName(id, 'publish', record.publisherAttempt) : jobName(id));
+    const current = await this.logsFor(publisher ? jobName(id, 'publish', record.publisherAttempt) : runnerJobName(record));
     return {logs: [record.runnerLogs || '', publisher ? record.publisherLogs || '' : '', current].filter(Boolean).join('\n')};
   }
 }

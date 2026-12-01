@@ -39,10 +39,10 @@ jobs:
             control-api/package-lock.json
       - name: Install simulator dependency for API validation
         if: matrix.package == 'explorer-api'
-        run: npm ci --prefix simulator --omit=dev --ignore-scripts
+        run: npm ci --prefix simulator --omit=dev --omit=optional --ignore-scripts
       - name: Install locked dependencies
         working-directory: ${{ matrix.package }}
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts ${{ matrix.package == 'simulator' && '--omit=optional' || '' }}
       - name: Run tests
         working-directory: ${{ matrix.package }}
         run: npm test
@@ -102,7 +102,7 @@ jobs:
           node-version: '24.22.3'
           cache: npm
           cache-dependency-path: simulator/package-lock.json
-      - run: npm ci --prefix simulator --ignore-scripts
+      - run: npm ci --prefix simulator --omit=optional --ignore-scripts
       - run: node scripts/dynamodb/check.mjs
 
   manifests:
@@ -156,17 +156,16 @@ jobs:
             terraform -chdir="$root" validate -no-color
             terraform -chdir="$root" test -no-color
           done
-      - run: node --test infra/aws/tools/foundation-guards.test.mjs infra/aws/tools/persistence-guards.test.mjs
+      - name: Test foundation, persistence and preview lifecycle guards
+        shell: bash
+        run: node --test infra/aws/tools/{foundation-guards,persistence-guards,aws-preview,preview-fixture,preview-terraform}.test.mjs
 
   images:
     needs: [node-tests, load-test, manifests, operations, terraform, dynamodb-contract]
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write
     env:
-      OCI_HANDOFF: ${{ github.event_name == 'pull_request' && !inputs.publish && matrix.oci }}
+      OCI_HANDOFF: ${{ inputs.publish || (github.event_name == 'pull_request' && matrix.oci) }}
     strategy:
       fail-fast: false
       matrix:
@@ -191,6 +190,8 @@ jobs:
             file: control-api/Dockerfile
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Enable Docker OCI image loading
         if: env.OCI_HANDOFF == 'true'
         uses: docker/setup-docker-action@v5
@@ -201,13 +202,6 @@ jobs:
         id: registry
         shell: bash
         run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-      - name: Log in to GHCR
-        if: inputs.publish == true
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build image for testing
         id: build
         uses: docker/build-push-action@v6
@@ -215,8 +209,9 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           load: ${{ env.OCI_HANDOFF != 'true' }}
-          outputs: ${{ env.OCI_HANDOFF == 'true' && format('type=oci,dest={0}/{1}.oci.tar', runner.temp, matrix.name) || '' }}
+          outputs: ${{ env.OCI_HANDOFF == 'true' && format('type=oci,rewrite-timestamp=true,dest={0}/{1}.oci.tar', runner.temp, matrix.name) || '' }}
           platforms: ${{ env.OCI_HANDOFF == 'true' && 'linux/amd64' || '' }}
+          build-args: SOURCE_DATE_EPOCH=0
           provenance: ${{ env.OCI_HANDOFF == 'true' && 'false' || '' }}
           sbom: ${{ env.OCI_HANDOFF == 'true' && 'false' || '' }}
           push: false
@@ -290,7 +285,7 @@ jobs:
           BUILD_DIGEST: ${{ steps.build.outputs.digest }}
         working-directory: ${{ runner.temp }}
         run: |
-          sha256sum "$IMAGE_NAME.oci.tar" > "$IMAGE_NAME.oci.tar.sha256"
+          sha256sum "$IMAGE_NAME.oci.tar" | cut -d ' ' -f 1 > "$IMAGE_NAME.oci.tar.sha256"
           printf '%s\n' "$BUILD_DIGEST" > "$IMAGE_NAME.manifest-digest"
       - name: Upload tested OCI archive
         if: env.OCI_HANDOFF == 'true'
@@ -304,45 +299,6 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
-      - name: Publish tested image
-        if: inputs.publish == true
-        env:
-          IMAGE_REF: ghcr.io/${{ steps.registry.outputs.owner }}/metronome-${{ matrix.name }}:${{ github.sha }}
-        run: docker push "$IMAGE_REF"
-      - name: Record published image
-        if: inputs.publish == true
-        shell: bash
-        env:
-          IMAGE_NAME: ${{ matrix.name }}
-          IMAGE_REF: ghcr.io/${{ steps.registry.outputs.owner }}/metronome-${{ matrix.name }}:${{ github.sha }}
-        run: |
-          published_ref="$(
-            docker image inspect "$IMAGE_REF" --format '{{json .RepoDigests}}' |
-              jq -er --arg prefix "${IMAGE_REF%:*}@" '
-                map(select(startswith($prefix))) |
-                if length == 1 then .[0]
-                else error("Expected exactly one digest for this repository")
-                end
-              '
-          )"
-
-          [[ "$published_ref" =~ @sha256:[0-9a-f]{64}$ ]]
-
-          mkdir -p release-images
-          jq -n \
-            --arg name "$IMAGE_NAME" \
-            --arg commit "$GITHUB_SHA" \
-            --arg image "$published_ref" \
-            '{name: $name, commit: $commit, image: $image}' \
-            > "release-images/$IMAGE_NAME.json"
-      - name: Save published image record
-        if: inputs.publish == true
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-image-${{ matrix.name }}-${{ github.run_attempt }}
-          path: release-images/${{ matrix.name }}.json
-          if-no-files-found: error
-          retention-days: 30
 
   operations:
     timeout-minutes: 5
@@ -387,7 +343,7 @@ jobs:
               (
                 cd "oci-handoff/oci-handoff-$image-$GITHUB_RUN_ATTEMPT"
                 archive="$image.oci.tar"
-                expected_checksum="$(cut -d ' ' -f 1 "$archive.sha256")"
+                expected_checksum="$(cat "$archive.sha256")"
                 actual_checksum="$(sha256sum "$archive" | cut -d ' ' -f 1)"
                 [[ "$actual_checksum" == "$expected_checksum" ]]
 
@@ -405,9 +361,99 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
 
+  production-replay:
+    name: Check production replay and network isolation
+    needs: images
+    if: inputs.publish || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.3'
+          cache: npm
+          cache-dependency-path: explorer-web/package-lock.json
+      - run: npm ci --prefix explorer-web --ignore-scripts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - uses: docker/setup-docker-action@v5
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: oci-handoff-{simulator,explorer-api,explorer-web}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/replay-images
+      - name: Load the tested replay images
+        run: |
+          for image in simulator explorer-api explorer-web; do
+            cd "$RUNNER_TEMP/replay-images/oci-handoff-$image-$GITHUB_RUN_ATTEMPT"
+            expected="$(cat "$image.manifest-digest")"
+            [[ "$expected" =~ ^sha256:[0-9a-f]{64}$ ]]
+            sha256sum --check <(printf '%s  %s\n' "$(cat "$image.oci.tar.sha256")" "$image.oci.tar")
+            docker load --input "$image.oci.tar"
+            ref="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/metronome-$image:$GITHUB_SHA"
+            [[ "$(docker image inspect "$ref" --format '{{.Descriptor.Digest}}')" == "$expected" ]]
+          done
+      - name: Run the production browser check
+        env:
+          REPLAY_CHECK_BROWSER: chrome
+          REPLAY_CHECK_FIXTURE_ASSETS: 'true'
+        run: |
+          command -v google-chrome
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/metronome"
+          node scripts/check-replay-images.mjs "$registry-simulator:$GITHUB_SHA" \
+            "$registry-explorer-api:$GITHUB_SHA" "$registry-explorer-web:$GITHUB_SHA"
+
+  publish-images:
+    name: Publish tested OCI image
+    needs: [images, production-replay]
+    if: inputs.publish && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [simulator, explorer-api, explorer-web, load-test, control-api]
+    concurrency:
+      group: ghcr-${{ github.repository }}-${{ github.sha }}-${{ matrix.name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: oci-handoff-${{ matrix.name }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tested-oci
+      - name: Publish only the verified digest
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          IMAGE_NAME: ${{ matrix.name }}
+        run: |
+          if ! command -v skopeo >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          python3 scripts/publish-ghcr-image.py "$RUNNER_TEMP/tested-oci/$IMAGE_NAME.oci.tar" \
+            --owner "${GITHUB_REPOSITORY_OWNER,,}" --name "$IMAGE_NAME" --commit "$GITHUB_SHA" \
+            --record "release-images/$IMAGE_NAME.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-image-${{ matrix.name }}-${{ github.run_attempt }}
+          path: release-images/${{ matrix.name }}.json
+          if-no-files-found: error
+          retention-days: 30
+
   release-ready:
     name: Assemble verified release
-    needs: images
+    needs: publish-images
     if: inputs.publish == true
     runs-on: ubuntu-latest
     timeout-minutes: 5

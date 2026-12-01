@@ -4,9 +4,10 @@ const {createHash} = require('node:crypto');
 const {ApiError} = require('./errors');
 const {DETERMINISTIC_RESULT_FIELDS, haveSameDeterministicResult} =
   require('../../simulator/src/deterministic-result');
+const {hashSpectatorLog, validateSpectatorLogDigest} = require('../../simulator/src/replay-integrity');
+const {RULES_VERSION} = require('../../simulator/src/tournament/rules');
 
 const MAX_LOG_BYTES = 1024 * 1024;
-const RULES_VERSION = 'metronome-singles-v1';
 const SIMULATOR_VERSION = 'pokemon-showdown@0.11.11';
 
 function createReplayClient({baseUrl = 'http://127.0.0.1:3000', timeoutMs = 30000,
@@ -75,8 +76,10 @@ class ReplayService {
         expected.simulatorVersion !== SIMULATOR_VERSION) {
       throw new ApiError(422, 'REPLAY_UNSUPPORTED', 'This rule or simulator version is not supported for replay.');
     }
+    try { validateSpectatorLogDigest(expected); }
+    catch (cause) { throw new ApiError(422, 'INVALID_RUN', 'Saved replay evidence is invalid.', {cause}); }
     const identity = [runId, matchId, context.rulesVersion, context.simulatorVersion,
-      ...DETERMINISTIC_RESULT_FIELDS.map(field => expected[field])];
+      ...DETERMINISTIC_RESULT_FIELDS.map(field => expected[field]), expected.spectatorLogHashVersion, expected.spectatorLogHash];
     const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
     const cached = this.cache.get(key);
     if (cached && cached.expires > this.now()) {
@@ -118,9 +121,14 @@ class ReplayService {
         this.logger.error('Replay verification failed', {runId, matchId, fields});
         throw new ApiError(409, 'REPLAY_MISMATCH', 'The regenerated battle does not match the saved result. Playback was blocked.');
       }
+      if (expected.spectatorLogHash && hashSpectatorLog(response.log) !== expected.spectatorLogHash) {
+        this.logger.error('Replay verification failed', {runId, matchId, fields: ['spectatorLogHash']});
+        throw new ApiError(409, 'REPLAY_MISMATCH', 'The regenerated spectator log does not match the saved digest. Playback was blocked.');
+      }
       const payload = {replay: {runId, matchId, rulesVersion: context.rulesVersion,
         simulatorVersion: context.simulatorVersion, protocolHash: expected.protocolHash,
-        verified: true, log: response.log}};
+        verified: true, verification: expected.spectatorLogHash ? 'spectator-log-digest' : 'deterministic-result',
+        log: response.log}};
       const bytes = Buffer.byteLength(JSON.stringify(payload));
       if (this.maxEntries > 0 && bytes <= this.maxBytes) {
         while (this.cache.size && (this.cache.size >= this.maxEntries || this.cacheBytes + bytes > this.maxBytes)) {

@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import {listRuns, loadRun} from './api';
+import type {RunCatalogPage} from './api';
 import {AppHeader, EmptyState, ErrorState, formatDate, formatDuration, LoadingState} from './components';
 import ReportView from './ReportView';
 import type {Bracket, RunDetail, RunSummary} from './types';
@@ -45,18 +46,21 @@ export default function App() {
 
 function Dashboard({openRun}: {openRun: (id: string) => void}) {
   const [reload, setReload] = useState(0);
+  const [pages, setPages] = useState<(string | null)[]>([null]);
+  const cursor = pages.at(-1) ?? null;
   const [state, setState] = useState<
-    {kind: 'loading'} | {kind: 'error'; message: string} | {kind: 'ready'; runs: RunSummary[]}
+    {kind: 'loading'} | {kind: 'error'; message: string} | ({kind: 'ready'} & RunCatalogPage)
   >({kind: 'loading'});
   useEffect(() => {
     const controller = new AbortController();
     setState({kind: 'loading'});
-    listRuns(controller.signal).then(
-      runs => setState({kind: 'ready', runs}),
+    listRuns(cursor, controller.signal).then(
+      data => { if (!controller.signal.aborted) setState({kind: 'ready', ...data}); },
       error => { if (error.name !== 'AbortError') setState({kind: 'error', message: error.message}); }
     );
     return () => controller.abort();
-  }, [reload]);
+  }, [cursor, reload]);
+  const next = state.kind === 'ready' ? state.nextCursor : null;
   return <div className="dashboard-shell">
     <AppHeader><span className="read-only-badge">Read only</span></AppHeader>
     <main id="main-content" className="dashboard" tabIndex={-1}>
@@ -65,8 +69,20 @@ function Dashboard({openRun}: {openRun: (id: string) => void}) {
       <div className="list-heading"><div><p className="eyebrow">Archive</p><h2>Completed tournaments</h2></div>{state.kind === 'ready' && <span>{state.runs.length} runs</span>}</div>
       {state.kind === 'loading' && <LoadingState />}
       {state.kind === 'error' && <ErrorState message={state.message} retry={() => setReload(value => value + 1)} />}
-      {state.kind === 'ready' && state.runs.length === 0 && <EmptyState />}
+      {state.kind === 'ready' && state.runs.length === 0 && (pages.length > 1 || next ?
+        <p>No completed runs on this page.</p> : <EmptyState />)}
       {state.kind === 'ready' && state.runs.length > 0 && <div className="run-grid">{state.runs.map(run => <RunCard key={run.runId} run={run} open={() => openRun(run.runId)} />)}</div>}
+      {(pages.length > 1 || next) && <nav aria-label="Completed run pages">
+        <button className="button" disabled={pages.length === 1 || state.kind === 'loading'} onClick={() => {
+          setState({kind: 'loading'});
+          setPages(values => values.slice(0, -1));
+        }}>Previous page</button>
+        <button className="button" disabled={!next} onClick={() => {
+          if (!next) return;
+          setState({kind: 'loading'});
+          setPages(values => [...values, next]);
+        }}>Next page</button>
+      </nav>}
     </main>
     <footer>Canonical artifacts · strict completion validation · no control plane access</footer>
   </div>;

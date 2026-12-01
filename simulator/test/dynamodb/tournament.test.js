@@ -11,6 +11,7 @@ const {localDatabase, fixture, intercept} = require('../../test-support/dynamodb
 const {runTournament} = require('../../src/runner');
 const {runCli} = require('../../src/runner-cli');
 const {runCli: runPublisherCli} = require('../../src/publish-cli');
+const {createSimulatorClient} = require('../../src/simulator-client');
 const {parseBackendConfiguration} = require('../../src/dynamodb/runtime');
 const {publishRun} = require('../../src/dynamodb/publisher');
 const {createDynamoStages} = require('../../src/dynamodb/runner');
@@ -41,6 +42,26 @@ test('backend configuration and runner check never create clients or tournament 
   assert.equal(clients, 0);
   assert.throws(() => parseBackendConfiguration({...env, DYNAMODB_LOCAL_ENDPOINT: 'https://dynamodb.us-east-1.amazonaws.com'}));
   assert.throws(() => parseBackendConfiguration({...env, TOURNAMENT_STORAGE_BACKEND: 'filesystem'}));
+});
+
+test('publisher preflight validates report backend settings before creating clients', async () => {
+  const env = {TOURNAMENT_STORAGE_BACKEND: 'dynamodb', DYNAMODB_TABLE_NAME: 'local-test', AWS_REGION: 'us-east-1',
+    TOURNAMENT_RUN_ID: 'sample-check', TOURNAMENT_MODE: 'sample', TOURNAMENT_SEED: 'seed',
+    RULES_VERSION: 'metronome-singles-v1', SIMULATOR_VERSION: 'pokemon-showdown@0.11.11',
+    SIMULATOR_IMAGE: 'image@sha256:test', RUNNER_CONCURRENCY: '2'};
+  for (const [settings, expected] of [
+    [{TOURNAMENT_REPORT_BUCKET: 'reports-example'}, 0],
+    [{DYNAMODB_LOCAL_OBJECT_ROOT: 'local', DYNAMODB_LOCAL_ENDPOINT: 'http://127.0.0.1:8000'}, 0],
+    [{TOURNAMENT_REPORT_BUCKET: 'INVALID'}, 1],
+    [{DYNAMODB_LOCAL_OBJECT_ROOT: 'local'}, 1],
+    [{TOURNAMENT_REPORT_BUCKET: 'reports-example', DYNAMODB_LOCAL_OBJECT_ROOT: 'local'}, 1],
+  ]) {
+    let clients = 0;
+    const unexpected = () => { clients++; throw new Error('must not construct clients'); };
+    assert.equal(await runPublisherCli({env: {...env, ...settings}, args: ['--check-config'], stdout() {}, stderr() {},
+      journalFactory: unexpected, objectFactory: unexpected}), expected);
+    assert.equal(clients, 0);
+  }
 });
 
 test('publication access checks one strongly consistent catalog key and accepts an empty catalog', async () => {
@@ -311,9 +332,10 @@ test('DynamoDB Local complete tournament, recovery and publication contract', {
   await t.test('publisher verifies generated report objects before immutable publication and retries exactly', async () => {
     const {f, source, journal, ownership} = await prepared();
     await journal.finalize({identity: f.identity, ownership, completedAt: source.metadata.completedAt});
-    const objects = new Map(); let corruptReads = true;
+    const objects = new Map(); let corruptReads = true; let puts = 0;
     const objectStore = {
       async put(bytes) {
+        puts++;
         const sha256 = createHash('sha256').update(bytes).digest('hex');
         const key = `sha256/${sha256}`;
         objects.set(key, Buffer.from(bytes));
@@ -327,6 +349,11 @@ test('DynamoDB Local complete tournament, recovery and publication contract', {
     const published = await publishRun({journal, identity: f.identity, objectStore});
     const retry = await publishRun({journal, identity: f.identity, objectStore});
     assert.deepEqual(retry.manifest, published.manifest);
+    assert.equal(puts, 2);
+    corruptReads = true;
+    await assert.rejects(publishRun({journal, identity: f.identity, objectStore}), {code: 'OBJECT_INTEGRITY_ERROR'});
+    assert.equal(puts, 2);
+    corruptReads = false;
     assert.equal(published.acceptedResultCount, 146);
     assert.match((await objectStore.get(published.manifest.report)).toString('utf8'), /<!doctype html>/);
     assert.equal((await journal.listPublications()).filter(row => row.runId === f.identity.runId).length, 1);
@@ -377,19 +404,22 @@ test('DynamoDB Local complete tournament, recovery and publication contract', {
     assert.deepEqual(await db.get(f.identity, 'CONTROL'), before);
   });
 
-  await t.test('runtime pause drains accepted writes and restart finishes identical results with missing work only', async () => {
+  await t.test('simulator overload drains accepted writes and same-run restart finishes identical results', async () => {
     const f = await fixture(); const source = await sourceFor(f.identity.runId); const journal = db.journal();
     await f.initialize(journal);
     const byId = new Map(source.rawResults.map(record => [record.matchId, record]));
-    let stopping = false;
-    const firstRequests = [];
-    const interrupted = await runTournament({journal, identity: f.identity, ownerId: 'runtime-A',
-      shouldStop: () => stopping, now: () => source.metadata.completedAt,
-      runBattle: async request => { firstRequests.push(request.matchId); return structuredClone(byId.get(request.matchId)); },
-      onEvent(event) { if (event.type === 'battle-accepted' && event.acceptedResultCount >= 3) stopping = true; }});
-    assert.equal(interrupted.interrupted, true);
+    let firstRequests = 0;
+    const client = createSimulatorClient({baseUrl: 'http://simulator:3000', expectedSimulatorVersion: f.identity.simulatorVersion,
+      sleepImpl: async () => {}, randomImpl: () => 0,
+      async fetchImpl(_url, options) {
+        if (++firstRequests > 3) return {status: 503};
+        return {status: 200, json: async () => structuredClone(byId.get(JSON.parse(options.body).matchId))};
+      }});
+    await assert.rejects(runTournament({journal, identity: f.identity, ownerId: 'runtime-A',
+      now: () => source.metadata.completedAt, simulatorClient: client}), {code: 'SIMULATOR_RETRIES_EXHAUSTED', retryable: true});
     const paused = await journal.readRun({identity: f.identity});
-    assert.ok(paused.acceptedRecords.length >= 3 && paused.acceptedRecords.length < 146);
+    assert.equal(paused.control.status, 'running');
+    assert.equal(paused.acceptedRecords.length, 3);
     const accepted = new Set(paused.acceptedRecords.map(record => record.matchId));
     const resumedRequests = [];
     const env = {TOURNAMENT_STORAGE_BACKEND: 'dynamodb', DYNAMODB_TABLE_NAME: db.tableName,
@@ -420,7 +450,7 @@ test('DynamoDB Local complete tournament, recovery and publication contract', {
       },
       async get(ref) { return objects.get(ref.key); },
     };
-    assert.equal(await runPublisherCli({env, args: [], journalFactory, stdout() {}, stderr: assert.fail,
+    assert.equal(await runPublisherCli({env: {...env, DYNAMODB_LOCAL_OBJECT_ROOT: 'local-reports'}, args: [], journalFactory, stdout() {}, stderr: assert.fail,
       objectFactory: () => ({objectStore, close() {}}),
     }), 0);
     assert.equal((await journal.readPublishedRun({runId: f.identity.runId})).artifacts.uniqueResultCount, 146);

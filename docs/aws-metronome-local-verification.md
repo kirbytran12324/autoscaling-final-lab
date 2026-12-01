@@ -19,7 +19,7 @@ contains disabled infrastructure preparation and the remaining cloud gates.
 Use Node.js 24 and install the simulator dependencies.
 
 ```powershell
-npm ci --prefix simulator --ignore-scripts
+npm ci --prefix simulator --omit=optional --ignore-scripts
 ```
 
 With Docker Desktop running and Node 24 active, this command owns a disposable

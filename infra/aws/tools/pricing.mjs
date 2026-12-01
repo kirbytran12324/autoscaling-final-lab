@@ -35,7 +35,7 @@ try {
     return matches[0];
   };
   const selected = {
-    worker: unique('worker'), eks: unique('eks'), gp3: unique('gp3'), publicIpv4: unique('publicIpv4'),
+    worker: unique('worker'), eks: unique('eks'), gp3: unique('gp3', p => p.attributes.usagetype === 'APS1-EBS:VolumeUsage.gp3'), publicIpv4: unique('publicIpv4'),
     natHour: unique('nat', p => p.attributes.usagetype === 'APS1-NatGateway-Hours'),
     natGb: unique('nat', p => p.attributes.usagetype === 'APS1-NatGateway-Bytes'),
   };

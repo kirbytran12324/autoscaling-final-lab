@@ -1,7 +1,22 @@
 'use strict';
 
+const {validateSpectatorLogDigest} = require('./replay-integrity');
+
 const RETRY_DELAYS_MS = Object.freeze([250, 500, 1000]);
 const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_RETRY_DELAY_MS = 5000;
+const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504]);
+
+function isRetryableSimulatorFailure(error) {
+  return error?.code === 'SIMULATOR_RETRIES_EXHAUSTED' && error.retryable === true;
+}
+
+function retryAfterMs(response) {
+  const value = response.headers?.get?.('retry-after');
+  if (!value) return 0;
+  const delay = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return delay > 0 ? Math.min(delay, MAX_RETRY_DELAY_MS) : 0;
+}
 
 function isNonArrayObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -100,6 +115,7 @@ function validateBattleResult(request, result, expectedSimulatorVersion) {
       'protocolHash must contain exactly 64 lowercase hexadecimal characters'
     );
   }
+  validateSpectatorLogDigest(result);
 
   if (typeof result.servedBy !== 'string' || result.servedBy.trim() === '') {
     invalidResult('servedBy must be a non-empty string');
@@ -148,6 +164,7 @@ function validateClientOptions(options) {
   const sleepImpl = options.sleepImpl === undefined
     ? defaultSleep
     : options.sleepImpl;
+  const randomImpl = options.randomImpl ?? Math.random;
 
   if (typeof fetchImpl !== 'function') {
     throw new TypeError('fetchImpl must be a function');
@@ -156,6 +173,7 @@ function validateClientOptions(options) {
   if (typeof sleepImpl !== 'function') {
     throw new TypeError('sleepImpl must be a function');
   }
+  if (typeof randomImpl !== 'function') throw new TypeError('randomImpl must be a function');
 
   return {
     url: `${options.baseUrl.trim().replace(/\/+$/, '')}/v1/battles`,
@@ -163,6 +181,7 @@ function validateClientOptions(options) {
     timeoutMs,
     fetchImpl,
     sleepImpl,
+    randomImpl,
   };
 }
 
@@ -173,6 +192,7 @@ function createSimulatorClient(options) {
     timeoutMs,
     fetchImpl,
     sleepImpl,
+    randomImpl,
   } = validateClientOptions(options);
 
   return {
@@ -182,8 +202,11 @@ function createSimulatorClient(options) {
 
       for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
         if (attempt > 0) {
-          await sleepImpl(RETRY_DELAYS_MS[attempt - 1]);
+          const delay = Math.max(finalFailure.serverDelay, RETRY_DELAYS_MS[attempt - 1]);
+          await sleepImpl(Math.min(MAX_RETRY_DELAY_MS, delay + Math.floor(randomImpl() * 250)));
         }
+        let serverDelay = 0;
+        let retryable = false;
 
         const controller = new AbortController();
         const timeoutError = new Error(
@@ -202,15 +225,26 @@ function createSimulatorClient(options) {
 
         try {
           const operation = Promise.resolve().then(async () => {
-            const response = await fetchImpl(url, {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'Connection': 'close',
-              },
-              body: requestBody,
-              signal: controller.signal,
-            });
+            let response;
+            try {
+              response = await fetchImpl(url, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Connection': 'close',
+                },
+                body: requestBody,
+                signal: controller.signal,
+              });
+            } catch (error) {
+              retryable = true;
+              throw error;
+            }
+
+            if (controller.signal.aborted) {
+              void response?.body?.cancel().catch(() => {});
+              throw controller.signal.reason;
+            }
 
             if (!response ||
                 !Number.isInteger(response.status) ||
@@ -223,6 +257,9 @@ function createSimulatorClient(options) {
               responseError.status = Number.isInteger(response && response.status)
                 ? response.status
                 : null;
+              retryable = RETRYABLE_STATUSES.has(responseError.status);
+              if (retryable) serverDelay = retryAfterMs(response);
+              void response?.body?.cancel().catch(() => {});
               throw responseError;
             }
 
@@ -236,7 +273,8 @@ function createSimulatorClient(options) {
 
           return await Promise.race([operation, timeout]);
         } catch (error) {
-          finalFailure = error;
+          finalFailure = {error, serverDelay, retryable: retryable || controller.signal.aborted ||
+            error?.cause?.code === 'UND_ERR_SOCKET' || error?.cause?.code === 'ECONNRESET'};
         } finally {
           clearTimeout(timeoutHandle);
         }
@@ -244,10 +282,11 @@ function createSimulatorClient(options) {
 
       const exhaustedError = new Error(
         `Battle ${String(request && request.matchId)} failed after 4 attempts`,
-        {cause: finalFailure}
+        {cause: finalFailure.error}
       );
       exhaustedError.code = 'SIMULATOR_RETRIES_EXHAUSTED';
       exhaustedError.attempts = 4;
+      exhaustedError.retryable = finalFailure.retryable;
       throw exhaustedError;
     },
   };
@@ -255,5 +294,6 @@ function createSimulatorClient(options) {
 
 module.exports = {
   createSimulatorClient,
+  isRetryableSimulatorFailure,
   validateBattleResult,
 };

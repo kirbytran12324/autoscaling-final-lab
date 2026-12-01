@@ -1,5 +1,13 @@
-# Keep vendored inputs byte-for-byte identical to the SHA-256 source manifest.
-explorer-web/vendor/showdown/source/** -text
-
-# Shell tooling also runs in Linux containers from Windows checkouts.
+# Keep scripts and build inputs stable across Windows and Linux checkouts.
 *.sh text eol=lf
+Dockerfile text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+
+# Keep vendored inputs byte-for-byte identical to the SHA-256 source manifest.
+explorer-web/vendor/showdown/source/** -text !eol

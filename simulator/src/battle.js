@@ -4,6 +4,7 @@ const {createHash} = require('node:crypto');
 const {BattleStream} = require('pokemon-showdown');
 const {extractChannelMessages} = require('pokemon-showdown/dist/sim/battle');
 const {getBaseSpecies} = require('./catalog');
+const {SPECTATOR_LOG_HASH_VERSION} = require('./replay-integrity');
 
 function makeTeam(speciesName) {
   const species = getBaseSpecies(speciesName);
@@ -45,6 +46,7 @@ async function simulateBattle({
 
   const stream = new BattleStream();
   const protocolHash = createHash('sha256');
+  const spectatorLogHash = createHash('sha256');
 
   let currentTurn = 0;
   let completedTurns = 0;
@@ -52,6 +54,7 @@ async function simulateBattle({
   let protocolLineCount = 0;
   const replayLines = captureReplay ? [] : null;
   let replayBytes = 0;
+  let spectatorLineCount = 0;
 
   const completedBattle = (async () => {
     for await (const chunk of stream) {
@@ -76,9 +79,11 @@ async function simulateBattle({
           protocolLineCount++;
         }
 
-        if (replayLines) {
-          for (const line of extractChannelMessages(parts.join('\n'), [0])[0]) {
-            if (line.startsWith('|t:|')) continue;
+        for (const line of extractChannelMessages(parts.join('\n'), [0])[0]) {
+          if (line.startsWith('|t:|')) continue;
+          spectatorLogHash.update(`${line}\n`);
+          spectatorLineCount++;
+          if (replayLines) {
             replayBytes += Buffer.byteLength(line, 'utf8') + 1;
             if (replayBytes > maxReplayBytes) {
               stream.destroy();
@@ -124,6 +129,8 @@ async function simulateBattle({
             ? result.winner
             : null;
 
+        if (spectatorLineCount === 0) spectatorLogHash.update('\n');
+
         const summary = {
           outcome: winnerSide ? 'win' : 'tie',
           winnerSide,
@@ -137,6 +144,8 @@ async function simulateBattle({
           termination: capped ? 'turn-cap' : 'natural',
           protocolHash: protocolHash.digest('hex'),
           protocolLineCount,
+          spectatorLogHashVersion: SPECTATOR_LOG_HASH_VERSION,
+          spectatorLogHash: spectatorLogHash.digest('hex'),
         };
         return replayLines ? {result: summary, log: `${replayLines.join('\n')}\n`} : summary;
       }

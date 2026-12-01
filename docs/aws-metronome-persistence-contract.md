@@ -89,6 +89,7 @@ an error, not a new initialization. Schema and payload validation fail closed.
 The first result stored for a match is authoritative. Reuse the existing
 `haveSameDeterministicResult` comparison, including protocol hash; `servedBy` and
 `durationMs` may differ on retry. Retain the original operational observations.
+New results include a version 1 digest of the spectator transcript. Compare it when both results carry it. Older evidence retains its original fields.
 Counts and acceptance sequence are maintained atomically for snapshot integrity;
 recovery still validates actual records against the schedule and recomputes
 progress. A count or checkpoint alone never proves a match exists.
@@ -100,8 +101,7 @@ lag the live view between writes and remains a recovery hint.
 Group acceptance reuses the validated immutable schedule for the same owner
 epoch. Each acceptance still strongly reads CONTROL and uses the existing
 transaction fence. Recovery and publication read and validate the journal
-independently. If simulator retries are exhausted, the fenced terminal update
-records the match ID and bounded error details for operator diagnostics.
+independently. Exhausted transient simulator retries drain successful in-flight requests and leave the journal `running`. Exit code 75 signals that the same run can resume after the simulator recovers. Terminal request failures still record the match ID and bounded error details using the ownership fence.
 
 After validating a stable journal and its durable round barrier, the runner
 can reuse the current knockout round in process. A strongly consistent CONTROL
@@ -212,7 +212,7 @@ mutation advances revision; accepted items themselves are never updated/deleted.
    fingerprint through the completed CONTROL seal, creates `RUN#id / PUBLICATION`,
    and creates a discovery row under
    `pk=PUBLICATIONS, sk=<frozen-completedAt>#<runId>`. Each create is
-   conditional on absence; existing rows must match exactly. No metadata flag,
+   conditional on absence. A publisher retry verifies an existing validated publication and its report before rendering or uploading. No metadata flag,
    uploaded object, partial importer or failed validation creates public
    visibility. S3 upload and this transaction are separate operations; orphan
    objects remain private and need a separate retention procedure.
@@ -234,7 +234,7 @@ validate the complete journal and detect any damage in individual MATCH rows.
 
 | Access | Required behavior | Database strategy |
 | --- | --- | --- |
-| Discover runs | Validated sealed summaries; completedAt descending, runId ascending; current API has no pagination | Consume all `PUBLICATIONS` pages, verify the matching sealed documents by key, cache summaries by publication fingerprint, and omit runs rejected by full validation |
+| Discover runs | Bounded pages of sealed summaries from `/api/runs`, with an opaque continuation cursor | Read the next `PUBLICATIONS` page by key in newest-first order. Validate the matching sealed documents on a cold read and cache exact catalog fingerprints for up to 30 seconds. |
 | Run summary | Counts, identity, champion, checkpoint, roster, integrity and operational projections | Load one published immutable run and reuse current pure validators/projections |
 | Standings | Selected group (default first), case-insensitive species substring, ranked order, exact filtered total | Bounded full validated run read, existing projection and offset cursor |
 | Bracket | Entire validated bracket, complete series and champion | Same validated snapshot; derived chunks/object manifest if necessary |

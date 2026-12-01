@@ -134,6 +134,50 @@ test('discovery rejects a catalog entry that conflicts with the per-run publicat
   assert.deepEqual(await store.listRuns(), []);
 });
 
+test('catalog follows one key page at a time and caches sealed summaries only briefly', async () => {
+  const artifacts = await loadTournamentArtifacts({stateRoot, runId});
+  const manifest = {schemaVersion: 1, runId, publicationHash: 'fixture'};
+  const cursorKey = `${artifacts.metadata.completedAt}#${runId}`;
+  let clock = 0;
+  let reads = 0;
+  const queries = [];
+  const store = new DynamoArtifactStore({now: () => clock, journal: {
+    async readPublication() { assert.fail('index should verify summaries via their single read'); },
+    async readPublishedRun() { assert.fail('index should not open full evidence'); },
+    async listPublications() { assert.fail('index should not load the entire catalog'); },
+    async listPublicationPage(options) {
+      queries.push(options);
+      return options.after ? {publications: [], nextKey: null} : {publications: [manifest], nextKey: cursorKey};
+    },
+    async readPublishedSummary() { reads++; return {manifest, artifacts}; },
+  }});
+
+  const first = await store.listRunPage({limit: 1});
+  assert.deepEqual(first.runs.map(run => run.runId), [runId]);
+  assert.deepEqual(await store.listRunPage({limit: 1}), first);
+  assert.equal(reads, 1);
+  assert.deepEqual(await store.listRunPage({limit: 1, cursor: first.nextCursor}), {runs: [], nextCursor: null});
+  assert.deepEqual(queries, [{after: null, limit: 1}, {after: null, limit: 1}, {after: cursorKey, limit: 1}]);
+  clock = 30000;
+  await store.listRunPage({limit: 1});
+  assert.equal(reads, 2);
+});
+
+test('the DynamoDB catalog query bounds each page and advances past damaged rows', async () => {
+  const key = {pk: 'PUBLICATIONS', sk: 'catalog-position'};
+  const queries = [];
+  const journal = new DynamoTournamentJournal({tableName: 'test', client: {async send(command) {
+    queries.push(command.input);
+    return {Items: [{...key, schemaVersion: 1, payload: '{}'}], LastEvaluatedKey: key};
+  }}});
+  assert.deepEqual(await journal.listPublicationPage({limit: 1}), {publications: [], nextKey: key.sk});
+  await assert.rejects(journal.listPublicationPage({limit: 1, after: key.sk}), {code: 'CORRUPT_EVIDENCE'});
+  assert.equal(queries[0].Limit, 1);
+  assert.equal(queries[0].ScanIndexForward, false);
+  assert.equal(queries[0].ConsistentRead, true);
+  assert.deepEqual(queries[1].ExclusiveStartKey, key);
+});
+
 test('cold discovery validates sealed documents with keyed reads and skips damaged evidence', async t => {
   const artifacts = await loadTournamentArtifacts({stateRoot, runId});
   const identity = identityFromMetadata(artifacts.metadata);

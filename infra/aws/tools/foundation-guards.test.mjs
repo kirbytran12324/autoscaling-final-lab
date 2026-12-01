@@ -67,6 +67,24 @@ test('unknown and CloudShell interfaces block VPC deletion', () => {
   assert.throws(() => guardInterfaces([{Attachment: {InstanceId: 'i-foreign'}}], ['i-worker'], 'nat-lab'));
 });
 
+test('inventory accepts the EKS control-plane metrics service with its observed internal configuration', () => {
+  const metrics = {
+    kind: 'Service',
+    metadata: {namespace: 'kube-system', name: 'eks-extension-metrics-api',
+      managedFields: [{manager: 'eks-internal', operation: 'Apply'}]},
+    spec: {type: 'ClusterIP', ports: [{name: 'metrics-api', protocol: 'TCP', port: 443, targetPort: 10443}]},
+  };
+  assert.doesNotThrow(() => guardKubernetes([metrics]));
+  for (const altered of [
+    {...metrics, metadata: {...metrics.metadata, managedFields: []}},
+    {...metrics, metadata: {...metrics.metadata, namespace: 'default'}},
+    {...metrics, spec: {...metrics.spec, type: 'LoadBalancer'}},
+    {...metrics, spec: {...metrics.spec, selector: {app: 'custom'}}},
+    {...metrics, spec: {...metrics.spec, externalIPs: ['203.0.113.4']}},
+    {...metrics, spec: {...metrics.spec, ports: [{...metrics.spec.ports[0], targetPort: 8080}]}},
+  ]) assert.throws(() => guardKubernetes([altered]), /Non-foundation Kubernetes object/);
+});
+
 test('destroy without confirmation and unknown arguments never invoke tools', () => {
   const run = () => assert.fail('No tool should run');
   assert.throws(() => main(['destroy'], run), /explicit/);

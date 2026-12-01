@@ -32,6 +32,20 @@ describe('completed-runs dashboard states', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Tournament artifacts are temporarily unavailable');
     expect(screen.getByRole('button', {name: 'Try again'})).toBeEnabled();
   });
+
+  test('can move through an empty archive page and return to the first page', async () => {
+    const run = {runId: 'sample-old', mode: 'sample', champion: {species: 'Kyogre'},
+      startedAt: '2026-09-23T03:12:35Z', completedAt: '2026-09-23T03:13:35Z', entrantCount: 32, matchCount: 146};
+    const api = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => String(input) === '/api/runs' ?
+      jsonResponse({runs: [], nextCursor: 'page-two'}) : jsonResponse({runs: [run], nextCursor: null}));
+    render(<App />);
+    expect(await screen.findByText('No completed runs on this page.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name: 'Next page'}));
+    expect(await screen.findByRole('button', {name: 'Open sample-old'})).toBeInTheDocument();
+    expect(api.mock.calls[1][0]).toBe('/api/runs?cursor=page-two');
+    fireEvent.click(screen.getByRole('button', {name: 'Previous page'}));
+    expect(await screen.findByText('No completed runs on this page.')).toBeInTheDocument();
+  });
 });
 
 const win: Match = {

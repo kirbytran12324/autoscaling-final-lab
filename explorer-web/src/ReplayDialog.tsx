@@ -68,12 +68,12 @@ export default function ReplayDialog({runId, match, onClose}: {
         setPlayerHeight(event.data.height);
       }
       else if (event.data.type === 'metronome-replay:error') {
-        setPlayerError('The battle player could not load. You can retry or read the verified battle log below.');
+        setPlayerError('The battle player could not load. You can retry or read the battle log below.');
       }
     };
     window.addEventListener('message', receive);
     const timeout = state.kind === 'ready' ? window.setTimeout(() => {
-      if (!playerLoaded.current) setPlayerError('The battle player did not finish loading. Retry or read the verified log below.');
+      if (!playerLoaded.current) setPlayerError('The battle player did not finish loading. Retry or read the battle log below.');
     }, 15000) : undefined;
     return () => {window.removeEventListener('message', receive); window.clearTimeout(timeout);};
   }, [state, replayId, onClose, assetBaseUrl]);
@@ -101,8 +101,10 @@ export default function ReplayDialog({runId, match, onClose}: {
         onLoad={() => frame.current?.contentWindow?.postMessage({type: 'metronome-replay:ping', replayId}, '*')}
         sandbox="allow-scripts" referrerPolicy="no-referrer"
         style={{height: playerHeight}}
-        onError={() => setPlayerError('The battle player could not load. Read the verified log below.')} />}
-      <details className="replay-log-fallback"><summary>Verified battle log and protocol hash</summary>
+        onError={() => setPlayerError('The battle player could not load. Read the battle log below.')} />}
+      <details className="replay-log-fallback"><summary>Battle log and protocol hash</summary>
+        <p>{state.replay.verification === 'spectator-log-digest' ? 'The transcript matches its saved digest.' :
+          'This archive predates saved transcript digests.'}</p>
         <p className="mono">{state.replay.protocolHash}</p><pre>{state.replay.log}</pre></details>
     </>}
   </dialog>, document.body);

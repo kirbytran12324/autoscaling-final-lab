@@ -4,10 +4,14 @@ const {createHash} = require('node:crypto');
 const {S3Client, PutObjectCommand, GetObjectCommand} = require('@aws-sdk/client-s3');
 const {MAX_OBJECT_BYTES, validateObjectReference, verifyObject} = require('./local-objects');
 
+function isBucketName(bucket) {
+  return typeof bucket === 'string' && /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket);
+}
+
 class S3ObjectStore {
   constructor({client, bucket, expectedBucketOwner, maxBytes = MAX_OBJECT_BYTES}) {
     if (!client || typeof client.send !== 'function' ||
-        typeof bucket !== 'string' || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) ||
+        !isBucketName(bucket) ||
         !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_OBJECT_BYTES ||
         (expectedBucketOwner !== undefined && (typeof expectedBucketOwner !== 'string' ||
           !/^[0-9]{12}$/.test(expectedBucketOwner)))) {
@@ -71,13 +75,20 @@ class S3ObjectStore {
   }
 }
 
+function parseS3ObjectStoreConfiguration(env) {
+  if (!env.AWS_REGION || !isBucketName(env.TOURNAMENT_REPORT_BUCKET)) {
+    throw new Error('AWS_REGION and a valid TOURNAMENT_REPORT_BUCKET are required');
+  }
+  return {region: env.AWS_REGION, bucket: env.TOURNAMENT_REPORT_BUCKET};
+}
+
 function createS3ObjectStoreFromEnvironment(env = process.env, {expectedBucketOwner} = {}) {
-  if (!env.AWS_REGION || !env.TOURNAMENT_REPORT_BUCKET) throw new Error('AWS_REGION and TOURNAMENT_REPORT_BUCKET are required');
-  const client = new S3Client({region: env.AWS_REGION, maxAttempts: 3,
+  const {region, bucket} = parseS3ObjectStoreConfiguration(env);
+  const client = new S3Client({region, maxAttempts: 3,
     ...(expectedBucketOwner === undefined ? {} : {ignoreConfiguredEndpointUrls: true}),
     requestHandler: {connectionTimeout: 3000, requestTimeout: 30000}});
-  return {objectStore: new S3ObjectStore({client, bucket: env.TOURNAMENT_REPORT_BUCKET, expectedBucketOwner}),
+  return {objectStore: new S3ObjectStore({client, bucket, expectedBucketOwner}),
     close: () => client.destroy()};
 }
 
-module.exports = {S3ObjectStore, createS3ObjectStoreFromEnvironment};
+module.exports = {S3ObjectStore, createS3ObjectStoreFromEnvironment, parseS3ObjectStoreConfiguration};

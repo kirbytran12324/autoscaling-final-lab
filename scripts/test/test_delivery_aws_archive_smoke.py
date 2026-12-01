@@ -17,11 +17,13 @@ DIGEST = sha256(REPORT).hexdigest()
 
 
 class ArchiveSmokeTests(unittest.TestCase):
-    def requests(self, *, second_match="match-2", report=REPORT, attachment=True):
+    def requests(self, *, second_match="match-2", report=REPORT, attachment=True, first_catalog=None, detail_error=None):
         body_by_url = {
+            "/health/ready": b"ok\n",
             "/": b'<div id="root"></div>',
-            "/api/runs": {"runs": [RUN]},
-            f"/api/runs/{RUN_ID}": {"run": RUN},
+            "/api/runs": {"runs": [RUN]} if first_catalog is None else first_catalog,
+            "/api/runs?cursor=next%2Bpage": {"runs": [RUN]},
+            f"/api/runs/{RUN_ID}": {"error": {"code": detail_error}} if detail_error else {"run": RUN},
             f"/api/runs/{RUN_ID}/matches?limit=1": {
                 "items": [{"matchId": "match-1"}], "total": 2, "nextCursor": "a+/=",
             },
@@ -44,8 +46,9 @@ class ArchiveSmokeTests(unittest.TestCase):
             if attachment and path.endswith("/report"):
                 headers += f'\r\ncontent-disposition: attachment; filename="{RUN_ID}-report.html"'.encode()
             Path(command[command.index("--output") + 1]).write_bytes(content)
+            status = b"404" if detail_error and path == f"/api/runs/{RUN_ID}" else b"200"
             return CompletedProcess(command, 0,
-                                    b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 200\r\n"
+                                    b"HTTP/1.1 200 Connection established\r\n\r\nHTTP/2 " + status + b"\r\n"
                                     + headers + b"\r\n\r\n", b"")
 
         return run, commands
@@ -53,7 +56,7 @@ class ArchiveSmokeTests(unittest.TestCase):
     def test_verifies_report_and_keeps_canonical_tls_through_preview(self):
         run, commands = self.requests()
         verify(ORIGIN, RUN_ID, DIGEST, "d123.cloudfront.net", run)
-        self.assertEqual(len(commands), 6)
+        self.assertEqual(len(commands), 7)
         for command in commands:
             self.assertEqual(command[:2], ["curl", "-q"])
             self.assertIn("--ipv4", command)
@@ -83,3 +86,21 @@ class ArchiveSmokeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(origin, run_id, digest, preview, run)
         self.assertEqual(commands, [])
+
+    def test_finds_a_fixture_after_an_empty_catalog_page(self):
+        run, commands = self.requests(first_catalog={"runs": [], "nextCursor": "next+page"})
+        self.assertTrue(verify(ORIGIN, RUN_ID, DIGEST, run=run))
+        self.assertIn(ORIGIN + "/api/runs?cursor=next%2Bpage", [command[-1] for command in commands])
+
+    def test_bootstrap_distinguishes_missing_fixture_from_other_failures(self):
+        run, commands = self.requests(first_catalog={"runs": []}, detail_error="RUN_NOT_FOUND")
+        self.assertFalse(verify(ORIGIN, RUN_ID, DIGEST, run=run, allow_missing=True))
+        self.assertEqual(len(commands), 4)
+        with self.assertRaisesRegex(ValueError, "404"):
+            verify(ORIGIN, RUN_ID, DIGEST, run=run)
+        run, _ = self.requests(first_catalog={"runs": []}, detail_error="NOT_FOUND")
+        with self.assertRaisesRegex(ValueError, "404"):
+            verify(ORIGIN, RUN_ID, DIGEST, run=run, allow_missing=True)
+        run, _ = self.requests(detail_error="RUN_NOT_FOUND")
+        with self.assertRaisesRegex(ValueError, "could not be opened"):
+            verify(ORIGIN, RUN_ID, DIGEST, run=run, allow_missing=True)

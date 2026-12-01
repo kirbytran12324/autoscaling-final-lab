@@ -186,5 +186,6 @@ export interface VerifiedReplay {
   simulatorVersion: string;
   protocolHash: string;
   verified: true;
+  verification?: 'spectator-log-digest' | 'deterministic-result';
   log: string;
 }
